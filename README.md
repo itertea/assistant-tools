@@ -304,6 +304,8 @@ kit tg speak me "You can feel the shift before you can name it." --voice Rosie
 kit tg wait-next me --timeout-seconds 30
 kit tg react me 123 "🔥"
 kit tg copy me 123 another_chat
+kit tg edit me 123 "edited text"
+kit tg edit-media me 123 /tmp/new.png --caption "swapped" --document
 ```
 
 Notes:
@@ -314,6 +316,29 @@ Notes:
 - `speak` synthesizes English speech locally and sends it as a Telegram voice note in one step.
 - `wait-next` waits for the next incoming message in the target chat and requires `--timeout-seconds`.
 - If `send-voice` gets a non-ogg/non-opus file such as WAV, it auto-converts it to OGG/Opus with `ffmpeg` before upload.
+- `edit` replaces the text of a message kit sent. `edit-media` replaces the media/file of a message kit sent, in place (same `message_id` stays in history). Both only work on kit's own messages.
+- `edit-media` takes `--caption` to also change the caption and `--document` to send as a document so Telegram does not recompress images (use it for pixel-exact montages).
+
+### Telegram exec (arbitrary Telethon)
+
+For anything not exposed as a subcommand, run a raw Telethon snippet with a live `client` in scope. The snippet is an async function body, so `await` and `return` work directly. Whatever you `return` is JSON-serialized (a returned `Message` is normalized; anything else is best-effort converted).
+
+```bash
+# inline snippet
+kit tg exec 'return await client.send_message("me", "hi from exec")'
+
+# expose a resolved peer as `entity`
+kit tg exec --peer me 'return await client.pin_message(entity, 123)'
+
+# from a file or stdin
+kit tg exec --file ./snippet.py
+echo 'return (await client.get_me()).id' | kit tg exec
+
+# raw to_dict via --full when returning a Message
+kit tg exec --full 'return await client.get_messages("me", ids=123)'
+```
+
+In scope: `client`, `config`, `entity` (when `--peer` given), `asyncio`, the `normalize_*` helpers, and `record_sent` / `is_own_message`.
 
 ### Telegram media
 
