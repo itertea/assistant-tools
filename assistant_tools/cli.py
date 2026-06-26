@@ -373,6 +373,41 @@ def build_parser() -> argparse.ArgumentParser:
     tg_edit.add_argument("text", help="New text")
     tg_edit.add_argument("--parse-mode", default=None, choices=["md", "html"], help="Parse mode")
 
+    tg_edit_media = tg_subparsers.add_parser(
+        "edit-media", help="Replace the media/file of a message sent by kit, in place"
+    )
+    tg_edit_media.add_argument("peer", help="Target peer")
+    tg_edit_media.add_argument("message_id", type=int, help="Message ID to edit")
+    tg_edit_media.add_argument("path", help="Local file path to use as the new media")
+    tg_edit_media.add_argument("--caption", default=None, help="Optional new caption")
+    tg_edit_media.add_argument(
+        "--document",
+        action="store_true",
+        help="Send as document (force_document) so Telegram does not recompress images",
+    )
+    tg_edit_media.add_argument(
+        "--full", action="store_true", help="Return fuller edited message object"
+    )
+
+    tg_exec = tg_subparsers.add_parser(
+        "exec",
+        help="Run an arbitrary Telethon snippet with a live `client` in scope (async body; use await/return)",
+    )
+    tg_exec.add_argument(
+        "code",
+        nargs="?",
+        default=None,
+        help="Python snippet (async function body). Omit to read from stdin or --file.",
+    )
+    tg_exec.add_argument("--file", default=None, help="Read the snippet from a file instead of the argument")
+    tg_exec.add_argument(
+        "--peer",
+        dest="exec_peer",
+        default=None,
+        help="Resolve this peer and expose it as `entity` in the snippet scope",
+    )
+    tg_exec.add_argument("--full", action="store_true", help="Normalize a returned Message with full detail")
+
     tg_delete = tg_subparsers.add_parser("delete", help="Delete message(s) sent by kit")
     tg_delete.add_argument("peer", help="Target peer")
     tg_delete.add_argument("message_ids", nargs="+", type=int, help="Message IDs to delete")
@@ -936,6 +971,8 @@ def _build_daemon_request(args: Any) -> dict[str, Any] | None:
         return {"cmd": "edit", "peer": args.peer, "message_id": args.message_id, "text": args.text, "parse_mode": getattr(args, "parse_mode", None)}
     if cmd == "delete":
         return {"cmd": "delete", "peer": args.peer, "message_ids": args.message_ids}
+    if cmd == "edit-media":
+        return {"cmd": "edit_media", "peer": args.peer, "message_id": args.message_id, "path": str(args.path), "caption": args.caption, "document": bool(args.document), "full": getattr(args, "full", False)}
     if cmd == "ask":
         import os
         session_id = os.environ.get("KIT_SESSION_ID")
@@ -1210,7 +1247,7 @@ def dispatch(
         tg_config = resolve_tg_config(config, args.profile)
 
         # Validate video files before sending (catches corrupted files early)
-        if args.tg_command in ("send-file", "send-photo", "send-media"):
+        if args.tg_command in ("send-file", "send-photo", "send-media", "edit-media"):
             paths = [str(args.path)] if isinstance(args.path, str) else [str(p) for p in args.path] if isinstance(args.path, list) else [str(args.path)]
             for p in paths:
                 _validate_video_if_needed(p)
@@ -1316,6 +1353,24 @@ def dispatch(
         if args.tg_command == "edit":
             return tg_commands.run(
                 tg_commands.edit_message(tg_config, args.peer, args.message_id, args.text, args.parse_mode)
+            )
+        if args.tg_command == "edit-media":
+            return tg_commands.run(
+                tg_commands.edit_media(
+                    tg_config, args.peer, args.message_id, str(args.path),
+                    args.caption, args.document, args.full,
+                )
+            )
+        if args.tg_command == "exec":
+            import sys as _sys
+            if args.file:
+                code = Path(args.file).expanduser().read_text()
+            elif args.code is not None:
+                code = str(args.code)
+            else:
+                code = _sys.stdin.read()
+            return tg_commands.run(
+                tg_commands.exec_code(tg_config, code, args.exec_peer, args.full)
             )
         if args.tg_command == "delete":
             return tg_commands.run(

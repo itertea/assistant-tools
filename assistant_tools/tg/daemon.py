@@ -132,6 +132,27 @@ async def handle_client(reader: asyncio.StreamReader, writer: asyncio.StreamWrit
             message = await client.edit_message(entity, request["message_id"], request["text"], **kwargs)
             result = {"ok": True, "data": {"message": normalize_message(message, chat_entity=entity)}}
 
+        elif cmd == "edit_media":
+            from assistant_tools.tg.sent_db import is_own_message
+            from assistant_tools.tg.normalize import normalize_media
+            peer = request["peer"]
+            entity = await _resolve_peer_entity(client, peer)
+            peer_id = await _get_peer_id(client, entity)
+            message_id = request["message_id"]
+            if not is_own_message(config, peer_id, message_id):
+                result = {"ok": False, "error": "Can only edit messages sent by kit"}
+            else:
+                message = await client.edit_message(
+                    entity, message_id, request.get("caption"),
+                    file=request["path"], force_document=bool(request.get("document", False)),
+                )
+                result = {"ok": True, "data": {
+                    "path": request["path"],
+                    "message_id": int(getattr(message, "id", message_id) or message_id),
+                    "media": normalize_media(message),
+                    "message": normalize_message(message, chat_entity=entity, full=request.get("full", False)),
+                }}
+
         elif cmd == "delete":
             peer = request["peer"]
             entity = await _resolve_peer_entity(client, peer)

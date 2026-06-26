@@ -963,6 +963,127 @@ async def edit_message(
         )
 
 
+async def edit_media(
+    config: ResolvedTgConfig,
+    peer: str,
+    message_id: int,
+    path_value: str,
+    caption: str | None,
+    document: bool,
+    full: bool,
+) -> CommandResult:
+    """Replace the media of an already-sent message in place (editMessageMedia)."""
+    from assistant_tools.tg.sent_db import is_own_message
+    input_path: Path = _ensure_local_file(path_value)
+    async with telegram_client(config) as client:
+        entity: Any = await _resolve_peer_entity(client, peer)
+        peer_id: int = await _get_peer_id(client, entity)
+        if not is_own_message(config, peer_id, message_id):
+            raise _error("not_own_message", "Can only edit messages sent by kit", exit_code=3)
+        message: Any = await client.edit_message(
+            entity,
+            message_id,
+            caption,
+            file=str(input_path),
+            force_document=document,
+        )
+        return _ok(
+            "tg.edit-media",
+            {
+                "path": str(input_path),
+                "message_id": int(getattr(message, "id", message_id) or message_id),
+                "media": normalize_media(message),
+                "message": normalize_message(message, chat_entity=entity, full=full),
+            },
+            {
+                "peer": peer,
+                "message_id": message_id,
+                "path": str(input_path),
+                "caption": caption,
+                "document": document,
+                "profile": config.profile,
+                "full": full,
+            },
+        )
+
+
+def _to_jsonable(value: Any) -> Any:
+    """Best-effort conversion of any telethon/python value into JSON-serializable data."""
+    import datetime as _dt
+
+    if value is None or isinstance(value, (bool, int, float, str)):
+        return value
+    if isinstance(value, bytes):
+        return value.hex()
+    if isinstance(value, (_dt.datetime, _dt.date)):
+        return value.isoformat()
+    if isinstance(value, dict):
+        return {str(k): _to_jsonable(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple, set)):
+        return [_to_jsonable(v) for v in value]
+    to_dict: Any = getattr(value, "to_dict", None)
+    if callable(to_dict):
+        try:
+            return _to_jsonable(to_dict())
+        except Exception:
+            pass
+    return repr(value)
+
+
+async def exec_code(
+    config: ResolvedTgConfig, code: str, peer: str | None, full: bool
+) -> CommandResult:
+    """Run an arbitrary telethon snippet with a live `client` in scope.
+
+    The snippet is the body of an async function, so `await` and `return` work directly.
+    In scope: client, config, entity (if --peer given), asyncio, the normalize_* helpers,
+    and record_sent/is_own_message. Whatever the snippet `return`s is JSON-serialized; a
+    telethon Message return is normalized, anything else is best-effort converted.
+    """
+    from assistant_tools.tg.sent_db import is_own_message, record_sent
+
+    async with telegram_client(config) as client:
+        scope: dict[str, Any] = {
+            "client": client,
+            "config": config,
+            "asyncio": asyncio,
+            "_resolve_peer_entity": _resolve_peer_entity,
+            "_get_peer_id": _get_peer_id,
+            "normalize_message": normalize_message,
+            "normalize_media": normalize_media,
+            "normalize_chat": normalize_chat,
+            "normalize_user": normalize_user,
+            "record_sent": record_sent,
+            "is_own_message": is_own_message,
+        }
+        if peer is not None:
+            scope["entity"] = await _resolve_peer_entity(client, peer)
+
+        body: str = "\n".join("    " + line for line in code.splitlines()) or "    pass"
+        exec(f"async def __aexec():\n{body}", scope)
+        returned: Any = await scope["__aexec"]()
+
+        result: Any
+        if returned is not None and getattr(returned, "to_dict", None) and getattr(returned, "id", None) is not None and hasattr(returned, "date"):
+            # Looks like a telethon Message — normalize it and track if it is outgoing
+            result = normalize_message(returned, full=full)
+            try:
+                peer_id = await _get_peer_id(client, scope.get("entity") or await client.get_me())
+                msg_id = int(getattr(returned, "id", 0) or 0)
+                if getattr(returned, "out", False) and peer_id and msg_id:
+                    record_sent(config, peer_id, msg_id)
+            except Exception:
+                pass
+        else:
+            result = _to_jsonable(returned)
+
+        return _ok(
+            "tg.exec",
+            {"result": result},
+            {"peer": peer, "profile": config.profile, "full": full},
+        )
+
+
 async def delete_message(
     config: ResolvedTgConfig, peer: str, message_ids: list[int]
 ) -> CommandResult:
