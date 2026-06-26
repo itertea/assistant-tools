@@ -25,3 +25,4 @@ __pycache__/
 downloads/
 cache/
 build/
+.kit-deps.hash
