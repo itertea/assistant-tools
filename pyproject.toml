@@ -47,3 +47,5 @@ target-version = "py311"
 [tool.pyright]
 typeCheckingMode = "strict"
 include = ["assistant_tools"]
+venvPath = "."
+venv = ".venv"
