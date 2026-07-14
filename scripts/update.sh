@@ -46,13 +46,13 @@ PY
 # Is the installed `kit` editable and pointing at THIS repo?
 is_editable() {
   local mod
-  mod="$(kit_python -c 'import assistant_tools, sys; sys.stdout.write(assistant_tools.__file__)' 2>/dev/null || true)"
+  mod="$(cd /tmp && kit_python -c 'import assistant_tools, sys; sys.stdout.write(assistant_tools.__file__)' 2>/dev/null || true)"
   [[ "$mod" == "$REPO_DIR/"* ]]
 }
 
 # Python interpreter behind the installed `kit`.
 kit_python() {
-  /home/iter/.local/share/uv/tools/assistant-tools/bin/python3 "$@"
+  "${KIT_PYTHON:-/home/iter/.local/share/uv/tools/assistant-tools/bin/python3}" "$@"
 }
 
 CUR_HASH="$(deps_hash)"
