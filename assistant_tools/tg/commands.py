@@ -734,18 +734,42 @@ async def find_dialog(
     from telethon.tl.functions.contacts import SearchRequest
 
     async with telegram_client(config) as client:
+        dialogs = [dialog async for dialog in client.iter_dialogs()]
+        matches = local_dialog_matches(dialogs, query, limit=limit)
+        seen = {int(item["chat"]["id"]) for item in matches}
         result: Any = await client(SearchRequest(q=query, limit=limit))
-        matches: list[dict[str, Any]] = []
         for user in (result.users or []):
-            matches.append({"type": "user", "chat": normalize_chat(user)})
+            chat = normalize_chat(user)
+            if int(chat["id"]) not in seen and len(matches) < limit:
+                matches.append({"type": "user", "chat": chat})
+                seen.add(int(chat["id"]))
         for chat in (result.chats or []):
-            matches.append({"type": "chat", "chat": normalize_chat(chat)})
+            normalized = normalize_chat(chat)
+            if int(normalized["id"]) not in seen and len(matches) < limit:
+                matches.append({"type": "chat", "chat": normalized})
+                seen.add(int(normalized["id"]))
 
     return _ok(
         "tg.find-dialog",
         {"matches": matches},
         {"query": query, "limit": limit, "profile": config.profile, "method": "telegram_search"},
     )
+
+
+def local_dialog_matches(dialogs: list[Any], query: str, *, limit: int) -> list[dict[str, Any]]:
+    needle = query.casefold()
+    matches: list[dict[str, Any]] = []
+    seen: set[int] = set()
+    for dialog in dialogs:
+        chat = normalize_chat(dialog.entity)
+        chat_id = int(chat["id"])
+        haystack = f"{chat.get('title') or ''} {chat.get('username') or ''}".casefold()
+        if needle in haystack and chat_id not in seen:
+            matches.append({"type": "chat", "chat": chat})
+            seen.add(chat_id)
+            if len(matches) >= limit:
+                break
+    return matches
 
 
 async def find_dialog_embeddings(

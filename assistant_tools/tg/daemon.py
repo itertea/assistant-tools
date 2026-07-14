@@ -92,14 +92,23 @@ async def handle_client(reader: asyncio.StreamReader, writer: asyncio.StreamWrit
 
         elif cmd == "find_dialog":
             from telethon.tl.functions.contacts import SearchRequest
+            from assistant_tools.tg.commands import local_dialog_matches
             query = request["query"]
             limit = request.get("limit", 20)
+            dialogs = [dialog async for dialog in client.iter_dialogs()]
+            matches = local_dialog_matches(dialogs, query, limit=limit)
+            seen = {int(item["chat"]["id"]) for item in matches}
             r = await client(SearchRequest(q=query, limit=limit))
-            matches = []
             for user in (r.users or []):
-                matches.append({"type": "user", "chat": normalize_chat(user)})
+                chat = normalize_chat(user)
+                if int(chat["id"]) not in seen and len(matches) < limit:
+                    matches.append({"type": "user", "chat": chat})
+                    seen.add(int(chat["id"]))
             for chat in (r.chats or []):
-                matches.append({"type": "chat", "chat": normalize_chat(chat)})
+                normalized = normalize_chat(chat)
+                if int(normalized["id"]) not in seen and len(matches) < limit:
+                    matches.append({"type": "chat", "chat": normalized})
+                    seen.add(int(normalized["id"]))
             result = {"ok": True, "data": {"matches": matches}}
 
         elif cmd == "get":
