@@ -59,3 +59,12 @@ No --format text. Agents parse JSON natively.
 - Puts 👀 reaction on every collected message
 - If no pending: waits for new message (infinite by default)
 - Session isolation via KIT_SESSION_ID or tty/cwd hash
+
+## Active Task
+
+- `kit tg find-dialog <query>` must find dialogs already present in the current account by a case-insensitive substring of their displayed title, including private channels without usernames.
+- Telegram global contact search may supplement local-dialog matches, but it must not be the only lookup path.
+- Return each matching peer once and keep the existing normalized JSON result shape.
+- `kit tg send-photo` / `send-media` must optionally flatten transparent PNG, WebP, WebM, and other alpha-capable media onto either a standard checkerboard or a caller-selected solid color before upload.
+- The background option must be explicit; existing media sends without it remain byte-for-byte on the current path.
+- The same option must work for one file and albums so agents do not need project-local compositing code.
