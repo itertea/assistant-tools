@@ -74,6 +74,7 @@ No --format text. Agents parse JSON natively.
 - Real transparent WebP compositing onto `#1a2b3c` passes an ffmpeg decode-and-RGB assertion.
 - ffmpeg's default VP9 decoder discards WebM alpha, while explicit `libvpx-vp9` decoding preserves it; real WebM-to-opaque-MP4 compositing now passes the same RGB assertion.
 - Direct and daemon single/album paths remove generated temporary media when `client.send_file` raises; four failure-path regressions cover these cases.
+- Both album CLI entry points (`send-photo` with multiple paths and explicit `send-album`) pass the selected background through direct and daemon execution.
 - The full pytest suite passes. Repository-wide Ruff and strict type checking still expose pre-existing diagnostics outside this task's changed lines, so those gates are not globally green.
 
 ## Agent Decisions / Notes
@@ -84,6 +85,5 @@ No --format text. Agents parse JSON natively.
 
 ## Active Task List
 
-- Commit the verified WebM and cleanup hardening in atomic local commits.
 - Reinstall `kit` and exercise WebP, WebM, and mixed-album daemon sends live.
 - Recheck the Senya monitor service and pinned status freshness.
