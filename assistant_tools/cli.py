@@ -286,6 +286,12 @@ def build_parser() -> argparse.ArgumentParser:
     tg_send_photo.add_argument(
         "--as-gif", action="store_true", help="Send video as GIF/animation (no sound, autoplay)"
     )
+    tg_send_photo.add_argument(
+        "--background",
+        default=None,
+        metavar="checkerboard|#RRGGBB",
+        help="Flatten transparent media onto a checkerboard or solid color",
+    )
 
     tg_send_voice = tg_subparsers.add_parser(
         "send-voice", help="Send local audio file as Telegram voice note"
@@ -987,8 +993,8 @@ def _build_daemon_request(args: Any) -> dict[str, Any] | None:
         return {"cmd": "send_file", "peer": args.peer, "path": str(args.path), "caption": args.caption, "reply_to": args.reply_to}
     if cmd in ("send-photo", "send-media"):
         if hasattr(args, "path") and len(args.path) == 1:
-            return {"cmd": "send_photo", "peer": args.peer, "path": str(args.path[0]), "caption": args.caption, "reply_to": args.reply_to}
-        return {"cmd": "send_album", "peer": args.peer, "paths": [str(p) for p in args.path], "caption": args.caption, "reply_to": args.reply_to}
+            return {"cmd": "send_photo", "peer": args.peer, "path": str(args.path[0]), "caption": args.caption, "reply_to": args.reply_to, "background": args.background}
+        return {"cmd": "send_album", "peer": args.peer, "paths": [str(p) for p in args.path], "caption": args.caption, "reply_to": args.reply_to, "background": args.background}
     if cmd == "send-album":
         return {"cmd": "send_album", "peer": args.peer, "paths": [str(p) for p in args.paths], "caption": args.caption, "reply_to": args.reply_to}
     if cmd == "send-voice":
@@ -1322,6 +1328,7 @@ def dispatch(
                     tg_commands.send_photo(
                         tg_config, args.peer, str(args.path[0]), args.caption, args.reply_to, args.full,
                         force_video=not as_gif,
+                        background=args.background,
                     )
                 )
             else:
@@ -1330,6 +1337,7 @@ def dispatch(
                     tg_commands.send_album(
                         tg_config, args.peer, args.path, args.caption, args.reply_to, args.full,
                         force_video=not as_gif,
+                        background=args.background,
                     )
                 )
         if args.tg_command == "send-voice":

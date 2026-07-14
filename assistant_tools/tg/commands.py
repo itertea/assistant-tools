@@ -485,39 +485,23 @@ async def send_photo(
     reply_to_message_id: int | None,
     full: bool,
     force_video: bool = False,
+    background: str | None = None,
 ) -> CommandResult:
+    from assistant_tools.tg.media_background import prepare_media_background
+    from assistant_tools.tg.media_background import prepare_video_upload
     from assistant_tools.tg.sent_db import record_sent
     input_path: Path = _ensure_local_file(path_value)
     async with telegram_client(config) as client:
         entity: Any = await _resolve_peer_entity(client, peer)
 
         is_video = force_video and input_path.suffix.lower() in (".mp4", ".mkv", ".avi", ".mov", ".webm")
-        upload_path = input_path
+        prepared = prepare_media_background(input_path, background)
+        upload_path = prepared.path
+        prepared_video = None
 
         if is_video:
-            import subprocess, tempfile
-            from imageio_ffmpeg import get_ffmpeg_exe
-            ffmpeg = get_ffmpeg_exe()
-
-            # Check if file has audio
-            probe = subprocess.run(
-                [ffmpeg, "-i", str(input_path)], capture_output=True, text=True, timeout=30,
-            )
-            has_audio = "Audio:" in probe.stderr
-
-            if not has_audio:
-                # Add silent audio track so Telegram doesn't mark as gif
-                tmp = tempfile.NamedTemporaryFile(suffix=f"_{input_path.name}", delete=False)
-                tmp.close()
-                result_ff = subprocess.run(
-                    [ffmpeg, "-y", "-i", str(input_path), "-f", "lavfi", "-i", "anullsrc=r=44100:cl=mono",
-                     "-c:v", "copy", "-c:a", "aac", "-shortest", tmp.name],
-                    capture_output=True, timeout=120,
-                )
-                if result_ff.returncode == 0:
-                    upload_path = Path(tmp.name)
-                else:
-                    Path(tmp.name).unlink(missing_ok=True)
+            prepared_video = prepare_video_upload(prepared.path)
+            upload_path = prepared_video.path
 
         message: Any = await client.send_file(
             entity, str(upload_path), caption=caption,
@@ -526,8 +510,10 @@ async def send_photo(
         )
 
         # Cleanup temp file
-        if upload_path != input_path:
-            upload_path.unlink(missing_ok=True)
+        if prepared.temporary:
+            prepared.path.unlink(missing_ok=True)
+        if prepared_video is not None and prepared_video.temporary:
+            prepared_video.path.unlink(missing_ok=True)
         peer_id = await _get_peer_id(client, entity)
         msg_id = int(getattr(message, "id", 0) or 0)
         if peer_id and msg_id:
@@ -557,38 +543,28 @@ async def send_album(
     reply_to_message_id: int | None,
     full: bool,
     force_video: bool = False,
+    background: str | None = None,
 ) -> CommandResult:
+    from assistant_tools.tg.media_background import prepare_media_background
+    from assistant_tools.tg.media_background import prepare_video_upload
     from assistant_tools.tg.sent_db import record_sent
     input_paths: list[Path] = [_ensure_local_file(p) for p in paths]
+    prepared_paths = [prepare_media_background(path, background) for path in input_paths]
+    send_paths = [prepared.path for prepared in prepared_paths]
 
     # Add silent audio to videos without sound (prevents gif conversion)
     upload_paths: list[Path] = []
-    temp_files: list[Path] = []
+    prepared_videos = []
     if force_video:
-        import subprocess, tempfile
-        from imageio_ffmpeg import get_ffmpeg_exe
-        ffmpeg = get_ffmpeg_exe()
-        for p in input_paths:
+        for p in send_paths:
             if p.suffix.lower() in (".mp4", ".mkv", ".avi", ".mov", ".webm"):
-                probe = subprocess.run([ffmpeg, "-i", str(p)], capture_output=True, text=True, timeout=30)
-                if "Audio:" not in probe.stderr:
-                    tmp = tempfile.NamedTemporaryFile(suffix=f"_{p.name}", delete=False)
-                    tmp.close()
-                    r_ff = subprocess.run(
-                        [ffmpeg, "-y", "-i", str(p), "-f", "lavfi", "-i", "anullsrc=r=44100:cl=mono",
-                         "-c:v", "copy", "-c:a", "aac", "-shortest", tmp.name],
-                        capture_output=True, timeout=120,
-                    )
-                    if r_ff.returncode == 0:
-                        upload_paths.append(Path(tmp.name))
-                        temp_files.append(Path(tmp.name))
-                    else:
-                        Path(tmp.name).unlink(missing_ok=True)
-                        upload_paths.append(p)
-                    continue
+                prepared_video = prepare_video_upload(p)
+                prepared_videos.append(prepared_video)
+                upload_paths.append(prepared_video.path)
+                continue
             upload_paths.append(p)
     else:
-        upload_paths = input_paths
+        upload_paths = send_paths
 
     async with telegram_client(config) as client:
         entity: Any = await _resolve_peer_entity(client, peer)
@@ -606,8 +582,12 @@ async def send_album(
                 record_sent(config, peer_id, msg_id)
             items.append(normalize_message(msg, chat_entity=entity, full=full))
         # Cleanup temp files
-        for tf in temp_files:
-            tf.unlink(missing_ok=True)
+        for prepared_video in prepared_videos:
+            if prepared_video.temporary:
+                prepared_video.path.unlink(missing_ok=True)
+        for prepared in prepared_paths:
+            if prepared.temporary:
+                prepared.path.unlink(missing_ok=True)
         return _ok(
             "tg.send-album",
             {"messages": items},

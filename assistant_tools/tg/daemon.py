@@ -184,40 +184,30 @@ async def handle_client(reader: asyncio.StreamReader, writer: asyncio.StreamWrit
             result = {"ok": True, "data": {"message": normalize_message(message, chat_entity=entity)}}
 
         elif cmd == "send_photo":
+            from assistant_tools.tg.media_background import prepare_media_background
+            from assistant_tools.tg.media_background import prepare_video_upload
             from assistant_tools.tg.sent_db import record_sent
             peer = request["peer"]
             path = request["path"]
             entity = await _resolve_peer_entity(client, peer)
 
             # Add silent audio to videos without sound (prevents gif conversion)
-            upload_path = path
-            tmp_path = None
+            prepared = prepare_media_background(Path(path), request.get("background"))
+            upload_path = str(prepared.path)
+            tmp_paths = [upload_path] if prepared.temporary else []
             if path.lower().endswith((".mp4", ".mkv", ".avi", ".mov", ".webm")):
-                import subprocess, tempfile
-                from imageio_ffmpeg import get_ffmpeg_exe
-                ffmpeg = get_ffmpeg_exe()
-                probe = subprocess.run([ffmpeg, "-i", path], capture_output=True, text=True, timeout=30)
-                if "Audio:" not in probe.stderr:
-                    tmp = tempfile.NamedTemporaryFile(suffix=f"_{os.path.basename(path)}", delete=False)
-                    tmp.close()
-                    r = subprocess.run(
-                        [ffmpeg, "-y", "-i", path, "-f", "lavfi", "-i", "anullsrc=r=44100:cl=mono",
-                         "-c:v", "copy", "-c:a", "aac", "-shortest", tmp.name],
-                        capture_output=True, timeout=120,
-                    )
-                    if r.returncode == 0:
-                        upload_path = tmp.name
-                        tmp_path = tmp.name
-                    else:
-                        os.unlink(tmp.name)
+                prepared_video = prepare_video_upload(prepared.path)
+                upload_path = str(prepared_video.path)
+                if prepared_video.temporary:
+                    tmp_paths.append(upload_path)
 
             message = await client.send_file(
                 entity, upload_path, caption=request.get("caption"),
                 reply_to=request.get("reply_to"), force_document=False,
                 supports_streaming=True,
             )
-            if tmp_path:
-                os.unlink(tmp_path)
+            for tmp_path in tmp_paths:
+                Path(tmp_path).unlink(missing_ok=True)
             peer_id = await _get_peer_id(client, entity)
             msg_id = int(getattr(message, "id", 0) or 0)
             if peer_id and msg_id:
@@ -225,35 +215,30 @@ async def handle_client(reader: asyncio.StreamReader, writer: asyncio.StreamWrit
             result = {"ok": True, "data": {"message": normalize_message(message, chat_entity=entity)}}
 
         elif cmd == "send_album":
+            from assistant_tools.tg.media_background import prepare_media_background
+            from assistant_tools.tg.media_background import prepare_video_upload
             from assistant_tools.tg.sent_db import record_sent
             peer = request["peer"]
             paths = request["paths"]
             entity = await _resolve_peer_entity(client, peer)
 
             # Add silent audio to videos without sound
+            prepared_paths = [
+                prepare_media_background(Path(path), request.get("background")) for path in paths
+            ]
+            paths = [str(prepared.path) for prepared in prepared_paths]
             upload_paths: list[str] = []
             temp_files: list[str] = []
+            temp_files.extend(
+                str(prepared.path) for prepared in prepared_paths if prepared.temporary
+            )
             for p in paths:
                 if p.lower().endswith((".mp4", ".mkv", ".avi", ".mov", ".webm")):
-                    import subprocess, tempfile
-                    from imageio_ffmpeg import get_ffmpeg_exe
-                    ffmpeg = get_ffmpeg_exe()
-                    probe = subprocess.run([ffmpeg, "-i", p], capture_output=True, text=True, timeout=30)
-                    if "Audio:" not in probe.stderr:
-                        tmp = tempfile.NamedTemporaryFile(suffix=f"_{os.path.basename(p)}", delete=False)
-                        tmp.close()
-                        r = subprocess.run(
-                            [ffmpeg, "-y", "-i", p, "-f", "lavfi", "-i", "anullsrc=r=44100:cl=mono",
-                             "-c:v", "copy", "-c:a", "aac", "-shortest", tmp.name],
-                            capture_output=True, timeout=120,
-                        )
-                        if r.returncode == 0:
-                            upload_paths.append(tmp.name)
-                            temp_files.append(tmp.name)
-                        else:
-                            os.unlink(tmp.name)
-                            upload_paths.append(p)
-                        continue
+                    prepared_video = prepare_video_upload(Path(p))
+                    upload_paths.append(str(prepared_video.path))
+                    if prepared_video.temporary:
+                        temp_files.append(str(prepared_video.path))
+                    continue
                 upload_paths.append(p)
 
             messages = await client.send_file(
@@ -377,7 +362,6 @@ async def handle_client(reader: asyncio.StreamReader, writer: asyncio.StreamWrit
             message_id = request["message_id"]
             output_dir = request.get("output_dir") or str(config.download_dir)
             full = request.get("full", False)
-            from pathlib import Path
             target_dir = Path(output_dir).expanduser()
             target_dir.mkdir(parents=True, exist_ok=True)
             entity = await _resolve_peer_entity(client, peer)
