@@ -49,13 +49,19 @@ def prepare_media_background(path: Path, background: str | None) -> PreparedMedi
     command = [
         get_ffmpeg_exe(),
         "-y",
-        "-i",
-        str(path),
-        "-filter_complex",
-        build_background_filter(background),
-        "-pix_fmt",
-        "yuv420p" if suffix == ".mp4" else "rgb24",
     ]
+    if path.suffix.lower() == ".webm":
+        command.extend(["-c:v", "libvpx-vp9"])
+    command.extend(
+        [
+            "-i",
+            str(path),
+            "-filter_complex",
+            build_background_filter(background),
+            "-pix_fmt",
+            "yuv420p" if suffix == ".mp4" else "rgb24",
+        ]
+    )
     if suffix == ".mp4":
         command.extend(["-c:v", "libx264", "-an", "-movflags", "+faststart"])
     command.append(output.name)
