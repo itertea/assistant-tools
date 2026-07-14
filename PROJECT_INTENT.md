@@ -75,6 +75,8 @@ No --format text. Agents parse JSON natively.
 - ffmpeg's default VP9 decoder discards WebM alpha, while explicit `libvpx-vp9` decoding preserves it; real WebM-to-opaque-MP4 compositing now passes the same RGB assertion.
 - Direct and daemon single/album paths remove generated temporary media when `client.send_file` raises; four failure-path regressions cover these cases.
 - Both album CLI entry points (`send-photo` with multiple paths and explicit `send-album`) pass the selected background through direct and daemon execution.
+- `scripts/update.sh --check` now resolves the installed package outside the repository cwd, so a stale copied tool install cannot masquerade as editable through import shadowing.
+- The installed editable `kit` live-sent transparent WebP (`21283810`), WebM (`21283811`), and a mixed album (`21283812`, `21283813`) through the daemon; Telegram metadata confirms 64×64 photo/video media and a shared album group for the final pair.
 - The full pytest suite passes. Repository-wide Ruff and strict type checking still expose pre-existing diagnostics outside this task's changed lines, so those gates are not globally green.
 
 ## Agent Decisions / Notes
@@ -85,5 +87,4 @@ No --format text. Agents parse JSON natively.
 
 ## Active Task List
 
-- Reinstall `kit` and exercise WebP, WebM, and mixed-album daemon sends live.
 - Recheck the Senya monitor service and pinned status freshness.
