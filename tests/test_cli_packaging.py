@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from assistant_tools import __version__
+from assistant_tools.cli import _build_daemon_request
 from assistant_tools.cli import build_parser
 
 
@@ -26,6 +27,18 @@ def test_parser_exposes_video_command() -> None:
         if isinstance(choices, dict):
             commands.update(choices.keys())
     assert "video" in commands
+
+
+def test_send_album_background_reaches_daemon_request() -> None:
+    parser = build_parser()
+    args = parser.parse_args(
+        ["tg", "send-album", "me", "one.webp", "two.webm", "--background", "#1a2b3c"]
+    )
+
+    request = _build_daemon_request(args)
+
+    assert request is not None
+    assert request["background"] == "#1a2b3c"
 
 
 def test_video_parser_exposes_explicit_timestamp_flag() -> None:

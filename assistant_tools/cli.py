@@ -361,6 +361,12 @@ def build_parser() -> argparse.ArgumentParser:
     tg_send_album.add_argument("--caption", default=None, help="Optional caption")
     tg_send_album.add_argument("--reply-to", type=int, default=None, help="Reply target message id")
     tg_send_album.add_argument("--full", action="store_true", help="Return fuller message objects")
+    tg_send_album.add_argument(
+        "--background",
+        default=None,
+        metavar="checkerboard|#RRGGBB",
+        help="Flatten transparent media onto a checkerboard or solid color",
+    )
 
     tg_forward = tg_subparsers.add_parser("forward", help="Forward message(s) to another chat")
     tg_forward.add_argument("from_peer", help="Source peer")
@@ -996,7 +1002,7 @@ def _build_daemon_request(args: Any) -> dict[str, Any] | None:
             return {"cmd": "send_photo", "peer": args.peer, "path": str(args.path[0]), "caption": args.caption, "reply_to": args.reply_to, "background": args.background}
         return {"cmd": "send_album", "peer": args.peer, "paths": [str(p) for p in args.path], "caption": args.caption, "reply_to": args.reply_to, "background": args.background}
     if cmd == "send-album":
-        return {"cmd": "send_album", "peer": args.peer, "paths": [str(p) for p in args.paths], "caption": args.caption, "reply_to": args.reply_to}
+        return {"cmd": "send_album", "peer": args.peer, "paths": [str(p) for p in args.paths], "caption": args.caption, "reply_to": args.reply_to, "background": args.background}
     if cmd == "send-voice":
         return {"cmd": "send_voice", "peer": args.peer, "path": str(args.path), "caption": args.caption, "reply_to": args.reply_to}
     # Commands not yet supported by daemon — fall through to direct connection
@@ -1351,7 +1357,13 @@ def dispatch(
         if args.tg_command == "send-album":
             return tg_commands.run(
                 tg_commands.send_album(
-                    tg_config, args.peer, args.paths, args.caption, args.reply_to, args.full
+                    tg_config,
+                    args.peer,
+                    args.paths,
+                    args.caption,
+                    args.reply_to,
+                    args.full,
+                    background=args.background,
                 )
             )
         if args.tg_command == "forward":
