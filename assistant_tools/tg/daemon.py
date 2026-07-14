@@ -195,26 +195,29 @@ async def handle_client(reader: asyncio.StreamReader, writer: asyncio.StreamWrit
             prepared = prepare_media_background(Path(path), request.get("background"))
             upload_path = str(prepared.path)
             tmp_paths = [upload_path] if prepared.temporary else []
-            if path.lower().endswith((".mp4", ".mkv", ".avi", ".mov", ".webm")):
-                prepared_video = prepare_video_upload(prepared.path)
-                upload_path = str(prepared_video.path)
-                if prepared_video.temporary:
-                    tmp_paths.append(upload_path)
+            try:
+                if path.lower().endswith((".mp4", ".mkv", ".avi", ".mov", ".webm")):
+                    prepared_video = prepare_video_upload(prepared.path)
+                    upload_path = str(prepared_video.path)
+                    if prepared_video.temporary:
+                        tmp_paths.append(upload_path)
 
-            message = await client.send_file(
-                entity, upload_path, caption=request.get("caption"),
-                reply_to=request.get("reply_to"), force_document=False,
-                supports_streaming=True,
-            )
-            for tmp_path in tmp_paths:
-                Path(tmp_path).unlink(missing_ok=True)
-            peer_id = await _get_peer_id(client, entity)
-            msg_id = int(getattr(message, "id", 0) or 0)
-            if peer_id and msg_id:
-                record_sent(config, peer_id, msg_id)
-            result = {"ok": True, "data": {"message": normalize_message(message, chat_entity=entity)}}
+                message = await client.send_file(
+                    entity, upload_path, caption=request.get("caption"),
+                    reply_to=request.get("reply_to"), force_document=False,
+                    supports_streaming=True,
+                )
+                peer_id = await _get_peer_id(client, entity)
+                msg_id = int(getattr(message, "id", 0) or 0)
+                if peer_id and msg_id:
+                    record_sent(config, peer_id, msg_id)
+                result = {"ok": True, "data": {"message": normalize_message(message, chat_entity=entity)}}
+            finally:
+                for tmp_path in tmp_paths:
+                    Path(tmp_path).unlink(missing_ok=True)
 
         elif cmd == "send_album":
+            from assistant_tools.tg.media_background import PreparedMedia
             from assistant_tools.tg.media_background import prepare_media_background
             from assistant_tools.tg.media_background import prepare_video_upload
             from assistant_tools.tg.sent_db import record_sent
@@ -223,38 +226,40 @@ async def handle_client(reader: asyncio.StreamReader, writer: asyncio.StreamWrit
             entity = await _resolve_peer_entity(client, peer)
 
             # Add silent audio to videos without sound
-            prepared_paths = [
-                prepare_media_background(Path(path), request.get("background")) for path in paths
-            ]
-            paths = [str(prepared.path) for prepared in prepared_paths]
+            prepared_paths: list[PreparedMedia] = []
             upload_paths: list[str] = []
             temp_files: list[str] = []
-            temp_files.extend(
-                str(prepared.path) for prepared in prepared_paths if prepared.temporary
-            )
-            for p in paths:
-                if p.lower().endswith((".mp4", ".mkv", ".avi", ".mov", ".webm")):
-                    prepared_video = prepare_video_upload(Path(p))
-                    upload_paths.append(str(prepared_video.path))
-                    if prepared_video.temporary:
-                        temp_files.append(str(prepared_video.path))
-                    continue
-                upload_paths.append(p)
+            try:
+                for path in paths:
+                    prepared = prepare_media_background(Path(path), request.get("background"))
+                    prepared_paths.append(prepared)
+                    if prepared.temporary:
+                        temp_files.append(str(prepared.path))
 
-            messages = await client.send_file(
-                entity, upload_paths, caption=request.get("caption"),
-                reply_to=request.get("reply_to"),
-            )
-            peer_id = await _get_peer_id(client, entity)
-            items = []
-            for msg in (messages if isinstance(messages, list) else [messages]):
-                msg_id = int(getattr(msg, "id", 0) or 0)
-                if peer_id and msg_id:
-                    record_sent(config, peer_id, msg_id)
-                items.append(normalize_message(msg, chat_entity=entity))
-            for tf in temp_files:
-                os.unlink(tf)
-            result = {"ok": True, "data": {"messages": items}}
+                for prepared in prepared_paths:
+                    upload_path = str(prepared.path)
+                    if upload_path.lower().endswith((".mp4", ".mkv", ".avi", ".mov", ".webm")):
+                        prepared_video = prepare_video_upload(prepared.path)
+                        upload_path = str(prepared_video.path)
+                        if prepared_video.temporary:
+                            temp_files.append(upload_path)
+                    upload_paths.append(upload_path)
+
+                messages = await client.send_file(
+                    entity, upload_paths, caption=request.get("caption"),
+                    reply_to=request.get("reply_to"),
+                )
+                peer_id = await _get_peer_id(client, entity)
+                items = []
+                for msg in (messages if isinstance(messages, list) else [messages]):
+                    msg_id = int(getattr(msg, "id", 0) or 0)
+                    if peer_id and msg_id:
+                        record_sent(config, peer_id, msg_id)
+                    items.append(normalize_message(msg, chat_entity=entity))
+                result = {"ok": True, "data": {"messages": items}}
+            finally:
+                for temp_file in temp_files:
+                    Path(temp_file).unlink(missing_ok=True)
 
         elif cmd == "send_voice":
             from assistant_tools.tg.sent_db import record_sent
