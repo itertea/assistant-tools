@@ -77,6 +77,8 @@ No --format text. Agents parse JSON natively.
 - Both album CLI entry points (`send-photo` with multiple paths and explicit `send-album`) pass the selected background through direct and daemon execution.
 - `scripts/update.sh --check` now resolves the installed package outside the repository cwd, so a stale copied tool install cannot masquerade as editable through import shadowing.
 - The installed editable `kit` live-sent transparent WebP (`21283810`), WebM (`21283811`), and a mixed album (`21283812`, `21283813`) through the daemon; Telegram metadata confirms 64×64 photo/video media and a shared album group for the final pair.
+- Live verification left no generated media or verifier directories in `/tmp`; `kit tg daemon-status` remained healthy afterward.
+- Senya remained healthy after the `kit` changes: `senya-monitor.service` was active/running with PID `1006466`, zero restarts, and pinned message `4` showed a fresh `14.07.2026 17:05:25 МСК` update.
 - The full pytest suite passes. Repository-wide Ruff and strict type checking still expose pre-existing diagnostics outside this task's changed lines, so those gates are not globally green.
 
 ## Agent Decisions / Notes
@@ -87,4 +89,4 @@ No --format text. Agents parse JSON natively.
 
 ## Active Task List
 
-- Recheck the Senya monitor service and pinned status freshness.
+- No remaining tasks in the current media-background hardening and Senya recheck scope.
