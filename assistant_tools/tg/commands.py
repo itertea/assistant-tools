@@ -498,41 +498,40 @@ async def send_photo(
         prepared = prepare_media_background(input_path, background)
         upload_path = prepared.path
         prepared_video = None
+        try:
+            if is_video:
+                prepared_video = prepare_video_upload(prepared.path)
+                upload_path = prepared_video.path
 
-        if is_video:
-            prepared_video = prepare_video_upload(prepared.path)
-            upload_path = prepared_video.path
-
-        message: Any = await client.send_file(
-            entity, str(upload_path), caption=caption,
-            reply_to=reply_to_message_id, force_document=False,
-            supports_streaming=True,
-        )
-
-        # Cleanup temp file
-        if prepared.temporary:
-            prepared.path.unlink(missing_ok=True)
-        if prepared_video is not None and prepared_video.temporary:
-            prepared_video.path.unlink(missing_ok=True)
-        peer_id = await _get_peer_id(client, entity)
-        msg_id = int(getattr(message, "id", 0) or 0)
-        if peer_id and msg_id:
-            record_sent(config, peer_id, msg_id)
-        return _ok(
-            "tg.send-photo",
-            {
-                "path": str(input_path),
-                "message": normalize_message(message, chat_entity=entity, full=full),
-            },
-            {
-                "peer": peer,
-                "path": str(input_path),
-                "caption": caption,
-                "reply_to_message_id": reply_to_message_id,
-                "profile": config.profile,
-                "full": full,
-            },
-        )
+            message: Any = await client.send_file(
+                entity, str(upload_path), caption=caption,
+                reply_to=reply_to_message_id, force_document=False,
+                supports_streaming=True,
+            )
+            peer_id = await _get_peer_id(client, entity)
+            msg_id = int(getattr(message, "id", 0) or 0)
+            if peer_id and msg_id:
+                record_sent(config, peer_id, msg_id)
+            return _ok(
+                "tg.send-photo",
+                {
+                    "path": str(input_path),
+                    "message": normalize_message(message, chat_entity=entity, full=full),
+                },
+                {
+                    "peer": peer,
+                    "path": str(input_path),
+                    "caption": caption,
+                    "reply_to_message_id": reply_to_message_id,
+                    "profile": config.profile,
+                    "full": full,
+                },
+            )
+        finally:
+            if prepared_video is not None and prepared_video.temporary:
+                prepared_video.path.unlink(missing_ok=True)
+            if prepared.temporary:
+                prepared.path.unlink(missing_ok=True)
 
 
 async def send_album(
@@ -549,57 +548,61 @@ async def send_album(
     from assistant_tools.tg.media_background import prepare_video_upload
     from assistant_tools.tg.sent_db import record_sent
     input_paths: list[Path] = [_ensure_local_file(p) for p in paths]
-    prepared_paths = [prepare_media_background(path, background) for path in input_paths]
-    send_paths = [prepared.path for prepared in prepared_paths]
-
-    # Add silent audio to videos without sound (prevents gif conversion)
+    prepared_paths = []
     upload_paths: list[Path] = []
     prepared_videos = []
-    if force_video:
-        for p in send_paths:
-            if p.suffix.lower() in (".mp4", ".mkv", ".avi", ".mov", ".webm"):
-                prepared_video = prepare_video_upload(p)
-                prepared_videos.append(prepared_video)
-                upload_paths.append(prepared_video.path)
-                continue
-            upload_paths.append(p)
-    else:
-        upload_paths = send_paths
-
-    async with telegram_client(config) as client:
-        entity: Any = await _resolve_peer_entity(client, peer)
-        messages: Any = await client.send_file(
-            entity,
-            [str(p) for p in upload_paths],
-            caption=caption,
-            reply_to=reply_to_message_id,
+    try:
+        prepared_paths.extend(
+            prepare_media_background(path, background) for path in input_paths
         )
-        peer_id = await _get_peer_id(client, entity)
-        items: list[dict[str, Any]] = []
-        for msg in (messages if isinstance(messages, list) else [messages]):
-            msg_id = int(getattr(msg, "id", 0) or 0)
-            if peer_id and msg_id:
-                record_sent(config, peer_id, msg_id)
-            items.append(normalize_message(msg, chat_entity=entity, full=full))
-        # Cleanup temp files
+        send_paths = [prepared.path for prepared in prepared_paths]
+
+        # Add silent audio to videos without sound (prevents gif conversion)
+        if force_video:
+            for path in send_paths:
+                if path.suffix.lower() in (".mp4", ".mkv", ".avi", ".mov", ".webm"):
+                    prepared_video = prepare_video_upload(path)
+                    prepared_videos.append(prepared_video)
+                    upload_paths.append(prepared_video.path)
+                    continue
+                upload_paths.append(path)
+        else:
+            upload_paths = send_paths
+
+        async with telegram_client(config) as client:
+            entity: Any = await _resolve_peer_entity(client, peer)
+            messages: Any = await client.send_file(
+                entity,
+                [str(path) for path in upload_paths],
+                caption=caption,
+                reply_to=reply_to_message_id,
+            )
+            peer_id = await _get_peer_id(client, entity)
+            items: list[dict[str, Any]] = []
+            for msg in (messages if isinstance(messages, list) else [messages]):
+                msg_id = int(getattr(msg, "id", 0) or 0)
+                if peer_id and msg_id:
+                    record_sent(config, peer_id, msg_id)
+                items.append(normalize_message(msg, chat_entity=entity, full=full))
+            return _ok(
+                "tg.send-album",
+                {"messages": items},
+                {
+                    "peer": peer,
+                    "paths": [str(path) for path in input_paths],
+                    "caption": caption,
+                    "reply_to_message_id": reply_to_message_id,
+                    "profile": config.profile,
+                    "full": full,
+                },
+            )
+    finally:
         for prepared_video in prepared_videos:
             if prepared_video.temporary:
                 prepared_video.path.unlink(missing_ok=True)
         for prepared in prepared_paths:
             if prepared.temporary:
                 prepared.path.unlink(missing_ok=True)
-        return _ok(
-            "tg.send-album",
-            {"messages": items},
-            {
-                "peer": peer,
-                "paths": [str(p) for p in input_paths],
-                "caption": caption,
-                "reply_to_message_id": reply_to_message_id,
-                "profile": config.profile,
-                "full": full,
-            },
-        )
 
 
 async def send_voice(
