@@ -68,3 +68,22 @@ No --format text. Agents parse JSON natively.
 - `kit tg send-photo` / `send-media` must optionally flatten transparent PNG, WebP, WebM, and other alpha-capable media onto either a standard checkerboard or a caller-selected solid color before upload.
 - The background option must be explicit; existing media sends without it remain byte-for-byte on the current path.
 - The same option must work for one file and albums so agents do not need project-local compositing code.
+
+## Agent-Verified Facts
+
+- Real transparent WebP compositing onto `#1a2b3c` passes an ffmpeg decode-and-RGB assertion.
+- ffmpeg's default VP9 decoder discards WebM alpha, while explicit `libvpx-vp9` decoding preserves it; real WebM-to-opaque-MP4 compositing now passes the same RGB assertion.
+- Direct and daemon single/album paths remove generated temporary media when `client.send_file` raises; four failure-path regressions cover these cases.
+- The full pytest suite passes. Repository-wide Ruff and strict type checking still expose pre-existing diagnostics outside this task's changed lines, so those gates are not globally green.
+
+## Agent Decisions / Notes
+
+- Fix cleanup with resource-safe `try/finally`; upload exceptions must continue propagating unchanged.
+- Keep real media assertions: decode the generated output and verify the requested opaque background rather than mocking ffmpeg arguments.
+- Do not weaken the WebM assertion to accommodate an invalid alpha fixture.
+
+## Active Task List
+
+- Commit the verified WebM and cleanup hardening in atomic local commits.
+- Reinstall `kit` and exercise WebP, WebM, and mixed-album daemon sends live.
+- Recheck the Senya monitor service and pinned status freshness.
