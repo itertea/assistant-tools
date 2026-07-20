@@ -398,6 +398,8 @@ async def handle_client(reader: asyncio.StreamReader, writer: asyncio.StreamWrit
             session_id = request.get("session_id", "default")
             entity = await _resolve_peer_entity(client, peer)
             peer_id = await _get_peer_id(client, entity)
+            question_sent = False
+            sent_question_message_id: int | None = None
 
             # Check for unreads from previous ask in this session
             last_ask_id = get_last_ask(config, peer_id, session_id)
@@ -418,6 +420,8 @@ async def handle_client(reader: asyncio.StreamReader, writer: asyncio.StreamWrit
                 mid = int(getattr(msg, "id", 0) or 0)
                 if _is_user_reply(msg, mid):
                     responses.append(normalize_message(msg, chat_entity=entity))
+            pending_before_ask_count = len(responses)
+            pending_before_ask = pending_before_ask_count > 0
 
             # Send question ONLY if no pending messages
             if text and not responses:
@@ -426,6 +430,8 @@ async def handle_client(reader: asyncio.StreamReader, writer: asyncio.StreamWrit
                 kwargs_ask: dict[str, Any] = {}
                 sent_msg = await client.send_message(entity, formatted, **kwargs_ask)
                 msg_id = int(getattr(sent_msg, "id", 0) or 0)
+                question_sent = True
+                sent_question_message_id = msg_id or None
                 if peer_id and msg_id:
                     record_sent(config, peer_id, msg_id)
                     record_ask(config, peer_id, msg_id, session_id)
@@ -436,9 +442,7 @@ async def handle_client(reader: asyncio.StreamReader, writer: asyncio.StreamWrit
                     record_ask(config, peer_id, max_seen, session_id)
 
             # If no text and no previous ask — nothing to wait for
-            if not text and baseline_id == 0:
-                result = {"ok": True, "data": {"responses": []}}
-            elif responses:
+            if responses:
                 # Auto-react to show user the agent read the message
                 from telethon.tl.functions.messages import SendReactionRequest
                 from telethon.tl.types import ReactionEmoji, InputPeerUser
@@ -456,7 +460,23 @@ async def handle_client(reader: asyncio.StreamReader, writer: asyncio.StreamWrit
                         import traceback
                         print(f"REACT ERROR: {react_err}", file=sys.stderr)
                         traceback.print_exc(file=sys.stderr)
-                result = {"ok": True, "data": {"responses": responses}}
+                result = {"ok": True, "data": {"responses": responses, "ask": _ask_result_meta(
+                    mode="pending_before_ask" if pending_before_ask else "ready_without_wait",
+                    question_sent=question_sent,
+                    pending_before_ask=pending_before_ask,
+                    pending_before_ask_count=pending_before_ask_count,
+                    session_id=session_id,
+                    sent_question_message_id=sent_question_message_id,
+                )}}
+            elif not text and baseline_id == 0:
+                result = {"ok": True, "data": {"responses": [], "ask": _ask_result_meta(
+                    mode="no_prior_ask_no_text",
+                    question_sent=question_sent,
+                    pending_before_ask=pending_before_ask,
+                    pending_before_ask_count=pending_before_ask_count,
+                    session_id=session_id,
+                    sent_question_message_id=sent_question_message_id,
+                )}}
             else:
                 # Wait for response (infinite if timeout=0)
                 import time
@@ -496,9 +516,23 @@ async def handle_client(reader: asyncio.StreamReader, writer: asyncio.StreamWrit
                     max_resp_id = max(r.get("message_id", 0) for r in responses)
                     if peer_id and max_resp_id:
                         record_ask(config, peer_id, max_resp_id, session_id)
-                    result = {"ok": True, "data": {"responses": responses}}
+                    result = {"ok": True, "data": {"responses": responses, "ask": _ask_result_meta(
+                        mode="sent_and_waited" if question_sent else "waited_without_sending",
+                        question_sent=question_sent,
+                        pending_before_ask=pending_before_ask,
+                        pending_before_ask_count=pending_before_ask_count,
+                        session_id=session_id,
+                        sent_question_message_id=sent_question_message_id,
+                    )}}
                 else:
-                    result = {"ok": False, "error": f"No response within {timeout}s"}
+                    result = {"ok": False, "error": f"No response within {timeout}s", "data": {"ask": _ask_result_meta(
+                        mode="timeout_after_send" if question_sent else "timeout_without_sending",
+                        question_sent=question_sent,
+                        pending_before_ask=pending_before_ask,
+                        pending_before_ask_count=pending_before_ask_count,
+                        session_id=session_id,
+                        sent_question_message_id=sent_question_message_id,
+                    )}}
 
         writer.write(json.dumps(result, ensure_ascii=False).encode())
         await writer.drain()
@@ -514,6 +548,33 @@ async def handle_client(reader: asyncio.StreamReader, writer: asyncio.StreamWrit
     finally:
         writer.close()
         await writer.wait_closed()
+
+
+def _ask_result_meta(
+    *,
+    mode: str,
+    question_sent: bool,
+    pending_before_ask: bool,
+    pending_before_ask_count: int,
+    session_id: str,
+    sent_question_message_id: int | None,
+) -> dict[str, Any]:
+    meta: dict[str, Any] = {
+        "mode": mode,
+        "question_sent": question_sent,
+        "pending_before_ask": pending_before_ask,
+        "pending_before_ask_count": pending_before_ask_count,
+        "session_id": session_id,
+    }
+    if sent_question_message_id is not None:
+        meta["sent_question_message_id"] = sent_question_message_id
+    if pending_before_ask:
+        meta["next_action"] = "process_or_skip_pending_then_ask_again"
+        meta["note"] = (
+            "Pending user messages already existed before this ask, so no fresh ask was sent. "
+            "Process or intentionally skip these pending replies, then run ask again if you still need a new question."
+        )
+    return meta
 
 
 async def run_daemon(config: ResolvedTgConfig) -> None:

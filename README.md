@@ -301,6 +301,7 @@ kit tg send-photo me /tmp/image.png --caption "see this"
 kit tg send-voice me /tmp/voice.ogg
 kit tg send-voice me /tmp/hello.wav
 kit tg speak me "You can feel the shift before you can name it." --voice Rosie
+kit tg ask me "What changed?"
 kit tg wait-next me --timeout-seconds 30
 kit tg react me 123 "🔥"
 kit tg copy me 123 another_chat
@@ -314,6 +315,7 @@ Notes:
 - `send-photo` sends a local image as a Telegram photo.
 - `send-voice` sends a local audio file as a Telegram voice note.
 - `speak` synthesizes English speech locally and sends it as a Telegram voice note in one step.
+- `ask` sends a question and waits for replies, but if older pending replies already existed before the current `ask` call, the JSON response now says that explicitly under `data.ask` and tells the caller to process or skip backlog before asking again.
 - `wait-next` waits for the next incoming message in the target chat and requires `--timeout-seconds`.
 - If `send-voice` gets a non-ogg/non-opus file such as WAV, it auto-converts it to OGG/Opus with `ffmpeg` before upload.
 - `edit` replaces the text of a message kit sent. `edit-media` replaces the media/file of a message kit sent, in place (same `message_id` stays in history). Both only work on kit's own messages.

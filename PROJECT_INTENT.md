@@ -59,6 +59,7 @@ No --format text. Agents parse JSON natively.
 - Puts 👀 reaction on every collected message
 - If no pending: waits for new message (infinite by default)
 - Session isolation via KIT_SESSION_ID or tty/cwd hash
+- If pending messages already existed before the current `ask` call, returns them with explicit JSON metadata saying no fresh ask was sent and the caller should process or skip backlog before asking again
 
 ## Active Task
 

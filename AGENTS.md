@@ -58,6 +58,17 @@ Errors from this session that must not repeat:
 
 Ask sometimes returns the same messages twice. Root cause: baseline update race condition when multiple asks fire in quick succession or when daemon restarts between asks. The baseline (stored in sent_db ask table) must be updated AFTER responses are returned, not just after sending the ask message. Investigation ongoing.
 
+## Kit Ask Pending-Backlog Contract
+
+When `kit tg ask` finds pending user replies that already existed before the current ask call, the JSON response must say so explicitly. Do not make agents infer this from message timestamps or by guessing.
+
+Required output shape in that case:
+- `data.ask.question_sent = false`
+- `data.ask.pending_before_ask = true`
+- `data.ask.pending_before_ask_count = <count>`
+- `data.ask.next_action = "process_or_skip_pending_then_ask_again"`
+- A human-readable `data.ask.note` that says no fresh ask was sent because backlog already existed.
+
 ## Kit PR Squash Task (Active)
 
 Need to rebuild pr-ready branch with 15 separate commits (one per feature). Current state:
