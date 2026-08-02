@@ -32,9 +32,10 @@ from assistant_tools.tg.normalize import normalize_dialog
 from assistant_tools.tg.normalize import normalize_media
 from assistant_tools.tg.normalize import normalize_message
 from assistant_tools.tg.normalize import normalize_user
+
 from assistant_tools.providers import deepinfra as deepinfra_provider
-from assistant_tools.utils import require_env
 from assistant_tools.utils import AssistantToolsError
+from assistant_tools.utils import require_env
 
 
 def _ok(command: str, data: dict[str, Any], meta: dict[str, Any]) -> CommandResult:
@@ -328,7 +329,7 @@ async def auth_logout(config: ResolvedTgConfig) -> CommandResult:
 
 async def resolve_peer(config: ResolvedTgConfig, peer: str) -> CommandResult:
     async with telegram_client(config) as client:
-        entity: Any = await _resolve_peer_entity(client, peer)
+        entity: Any = await client.get_entity(peer)
         return _ok(
             "tg.resolve",
             {"chat": normalize_chat(entity)},
