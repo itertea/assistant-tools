@@ -15,8 +15,12 @@ ALL Telegram operations go through a single persistent daemon process.
 **Daemon contract:**
 - Auto-starts on first kit tg command
 - Auto-restarts when kit binary changes (version hash check)
-- Auto-shuts down after 10 min idle
-- Unix socket at /tmp/kit-tg-daemon.sock
+- Remains available until explicitly stopped and reconnects in the background
+- Unix socket at `$XDG_RUNTIME_DIR/kit-tg-daemon.sock` when the private runtime
+  directory is available, with `/tmp/kit-tg-daemon.sock` only as a fallback
+- Uses a disposable Telethon session clone in the private runtime directory;
+  persistent login/session and ownership databases are never deleted to recover
+  from a full disk
 - ALL tg commands proxy through daemon — no direct Telethon connections from CLI
 
 **Commands that MUST go through daemon (no exceptions):**
@@ -58,7 +62,8 @@ No --format text. Agents parse JSON natively.
 - Collects ALL pending messages since last ask (baseline = last ask message ID)
 - Puts 👀 reaction on every collected message
 - If no pending: waits for new message (infinite by default)
-- Session isolation via KIT_SESSION_ID or tty/cwd hash
+- Session isolation via KIT_SESSION_ID, tty name, or the `default` fallback for
+  non-interactive callers; it does not depend on the current working directory
 - If pending messages already existed before the current `ask` call, returns them with explicit JSON metadata saying no fresh ask was sent and the caller should process or skip backlog before asking again
 
 ## Active Task

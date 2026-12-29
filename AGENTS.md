@@ -15,15 +15,22 @@ Never pipe kit JSON output through python/jq. Read JSON directly — it's the in
 ## Test After Install Rule
 
 After changing daemon code, ALWAYS:
-1. `pkill -9 -f daemon; rm -f /tmp/kit-tg-daemon.sock`
-2. `uv tool install --force ...`
-3. Then test
+1. Stop the current instance through the ordinary `kit tg daemon-stop` command.
+2. Install the tested host-composition wheel with `uv tool install --force`.
+3. Run the ordinary installed `kit tg daemon-status` and a read-only Telegram
+   command; verify the socket is under `$XDG_RUNTIME_DIR` when that private
+   runtime directory is available.
 
-The daemon runs from the INSTALLED binary, not from `uv run`.
+The daemon runs from the INSTALLED binary, not from `uv run`. Never delete a
+session, socket, lock, or profile database to recover from a full volume. The
+daemon keeps a disposable Telethon session clone in the private runtime
+directory and reports storage failures without replaying an uncertain request.
 
 ## Session ID
 
-Session isolation uses KIT_SESSION_ID env var → tty name → cwd hash. One agent = one session ID.
+Session isolation uses `KIT_SESSION_ID` when supplied, then the tty name, and
+finally `default` for non-interactive callers. It does not derive identity from
+the current working directory.
 
 ## Kit-dev Session Lessons (2026-05-30)
 
@@ -42,10 +49,12 @@ Errors from this session that must not repeat:
 ## Kit-dev Session Lessons (2026-05-31)
 
 Errors from this session that must not repeat:
-- Never open PRs without explicit "да, создавай" from user
+- An explicit implementation/fix request authorizes one task-scoped Draft PR;
+  never merge, release, or create a second PR without separate authorization.
 - Never use python/jq pipes on kit output — read JSON directly
 - Never test daemon code via `uv run` while installed daemon is running (different binary!)
-- Always `pkill daemon + rm socket + uv tool install` before testing daemon changes
+- Always stop the daemon through `kit tg daemon-stop`, install the tested
+  candidate, and verify the ordinary installed command before handoff
 - Session ID must not depend on cwd — use "default" when no tty
 - Don't claim "timing issue" or "API lag" without proof — investigate the real bug
 - Don't trust subagent claims without verifying (e.g. "copy = forward duplicate")
@@ -53,10 +62,6 @@ Errors from this session that must not repeat:
 - When user asks a direct question — answer it directly, don't deflect
 - Squash means per-feature commits, not one giant commit
 - NEVER use `git merge --squash` to collapse existing per-feature commits into one. Add new commits ON TOP of existing ones. If existing commits need updating — amend or rebase, don't destroy them.
-
-## Kit Ask Duplicate Bug (Active)
-
-Ask sometimes returns the same messages twice. Root cause: baseline update race condition when multiple asks fire in quick succession or when daemon restarts between asks. The baseline (stored in sent_db ask table) must be updated AFTER responses are returned, not just after sending the ask message. Investigation ongoing.
 
 ## Kit Ask Pending-Backlog Contract
 
@@ -69,28 +74,13 @@ Required output shape in that case:
 - `data.ask.next_action = "process_or_skip_pending_then_ask_again"`
 - A human-readable `data.ask.note` that says no fresh ask was sent because backlog already existed.
 
-## Kit PR Squash Task (Active)
+## Current daemon recovery contract
 
-Need to rebuild pr-ready branch with 15 separate commits (one per feature). Current state:
-- Branch `pr-ready` exists with 1 squash commit (wrong, needs 15)
-- Branch `main` has 68 commits ahead of `origin/main`
-- All code is correct and working on `main`
-- Files are interrelated (daemon.py has daemon+ask+react+send-file)
-
-Approach: rebuild from origin/main, adding features incrementally. Each commit must compile.
-Order (dependencies first):
-1. Null stripping + action messages + multi-peer wait-next
-2. Daemon architecture (daemon.py, daemon_runner.py, middleware)
-3. Sent_db tracking
-4. Ask + session isolation
-5. Watch
-6. Forward/edit/delete
-7. React
-8. Find-dialog
-9. Send-album + send-media alias
-10. Send through daemon (send-file/photo/voice)
-11. Video handling (ffmpeg, silent audio, --as-gif)
-12. STT config + tg stt
-13. Config commands + auto-create + defaults
-14. Duration in output + misc fixes
-15. Docs (PROJECT_INTENT.md, AGENTS.md, README)
+The daemon is the only Telegram session owner. It auto-starts from the
+installed CLI, uses one private runtime socket/lock, keeps a disposable session
+clone off the persistent profile, reconnects in the background, and retries
+transient startup/storage failures on a bounded cadence. A listening but
+unresponsive daemon is not replaced by a second client and commands do not
+fall through to direct Telethon connections. Confirmed Telegram sends are
+returned even when ownership bookkeeping cannot be written because storage is
+full; the caller must not replay an uncertain request.
