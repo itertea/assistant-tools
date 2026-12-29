@@ -51,7 +51,10 @@ async def handle_client(reader: asyncio.StreamReader, writer: asyncio.StreamWrit
         result: dict[str, Any] = {"ok": False, "error": "unknown command"}
 
         if cmd == "ping":
-            result = {"ok": True, "data": "pong", "version": _DAEMON_VERSION}
+            if not client.is_connected():
+                result = {"ok": False, "error": "daemon disconnected", "version": _DAEMON_VERSION}
+            else:
+                result = {"ok": True, "data": "pong", "version": _DAEMON_VERSION}
 
         elif cmd == "whoami":
             me = await client.get_me()
@@ -675,6 +678,24 @@ async def ensure_daemon(config: ResolvedTgConfig) -> None:
                 except Exception:
                     pass
                 await asyncio.sleep(2)
+                SOCKET_PATH.unlink(missing_ok=True)
+            else:
+                # The socket can outlive Telethon's connection.  Stop that
+                # stale daemon before starting a replacement; otherwise the
+                # next command receives "Cannot send requests while
+                # disconnected" from a daemon that falsely looked alive.
+                try:
+                    r2, w2 = await asyncio.open_unix_connection(str(SOCKET_PATH))
+                    w2.write(json.dumps({"cmd": "shutdown"}).encode() + b"\n")
+                    await w2.drain()
+                    w2.close()
+                    await w2.wait_closed()
+                except Exception:
+                    pass
+                for _ in range(20):
+                    if not SOCKET_PATH.exists():
+                        break
+                    await asyncio.sleep(0.1)
                 SOCKET_PATH.unlink(missing_ok=True)
         except (ConnectionRefusedError, ConnectionResetError, OSError):
             SOCKET_PATH.unlink(missing_ok=True)

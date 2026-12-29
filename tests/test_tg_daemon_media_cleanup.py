@@ -39,6 +39,11 @@ class CapturingWriter:
         return
 
 
+class DisconnectedClient:
+    def is_connected(self) -> bool:
+        return False
+
+
 def config(tmp_path: Path) -> ResolvedTgConfig:
     return ResolvedTgConfig(
         profile="default",
@@ -130,3 +135,23 @@ def test_daemon_album_upload_failure_removes_every_prepared_media(
 
     assert response["ok"] is False
     assert all(not prepared.exists() for prepared in prepared_paths)
+
+
+def test_ping_does_not_advertise_a_disconnected_daemon(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def execute_request() -> CapturingWriter:
+        reader = asyncio.StreamReader()
+        reader.feed_data(b'{"cmd":"ping"}\n')
+        reader.feed_eof()
+        writer = CapturingWriter()
+        await daemon.handle_client(reader, writer, DisconnectedClient(), config(tmp_path))
+        return writer
+
+    writer = asyncio.run(execute_request())
+    response = json.loads(bytes(writer.data))
+    assert response == {
+        "ok": False,
+        "error": "daemon disconnected",
+        "version": daemon._DAEMON_VERSION,
+    }
