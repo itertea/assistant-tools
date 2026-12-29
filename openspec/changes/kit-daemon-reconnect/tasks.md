@@ -12,5 +12,7 @@
 - [x] Preserve confirmed text-send results and never replay after ambiguous failure.
 - [x] Exercise unattended reconnect, disk-full startup and ownership writes, and
   a listening but unresponsive socket without mutating a live session.
-- [ ] Build and test an installed candidate that preserves the host composition;
-  verify the ordinary CLI and report any remaining publication gate.
+- [x] Build and test an installed candidate that preserves the host composition;
+  verify the ordinary CLI with the installed wheel and real Telegram readback.
+- [ ] Deliver the source through its repository's review path and use the
+  composed build as the basis for the next managed upgrade.

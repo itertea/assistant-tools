@@ -32,10 +32,30 @@ Candidate verification:
   reconnect after injected ENOSPC, single lock ownership, stale/unresponsive
   socket refusal, no direct fallback, and confirmed-send tracking when the
   ownership database is full.
-- A composition-like copy of the current host source (including its history
+- A copy of the current host composition source (including its history
   pagination and LLM additions) passed 37 tests and built a wheel. The wheel
   SHA-256 is recorded only in the local promotion evidence; it is not a
   published release artifact.
-- The active host still runs the old wheel and legacy /tmp socket until the
-  controlled stop/install/readback. No live daemon was disrupted during source
-  tests.
+- Source candidate 1bf2809643da0ebeaf56503cb7702da444953d8e was installed from
+  the locally tested composition without changing dependency versions. Exactly
+  six Python modules differ from the old wheel and the other 18 are byte-for-byte
+  identical. The ordinary installed executable's 24 modules matched the new wheel.
+- On successful cutover the old daemon was stopped through the old installed
+  CLI after confirming only the listening socket was present. The ordinary
+  installed history command started the new instance; daemon-status reported
+  one healthy transport listener and the OS readback confirmed the open SQLite
+  clone on user runtime tmpfs with a private socket and lock. A real Saved
+  Messages send and matching-ID readback both succeeded. Actual full-volume
+  fault injection was isolated to tests, not performed against the live account.
+
+### Local promotion and rollback
+
+- Local release selection: `~/.local/state/kit-host-promotions/tg-recovery.K5T30OGw`,
+  wheel SHA-256 `7f4bd0a105e0fddda6b9b52150ef8bc7982dbad3010ea63d989c6dd4754b3fd9`.
+  Its private `previous-env` and `dependency-pins.txt` retain the original tool
+  and exact dependency versions; the prior host composition is unchanged.
+- Follow the contribution-series host rollback sequence: ensure no IPC callers,
+  stop the current daemon via `kit tg daemon-stop`, then restore that saved tool
+  environment to the original uv tool path (do not delete profile/session data).
+  Verify ordinary `kit tg daemon-status` and a read from `me` after rollback.
+  A locally promoted composition does not establish protected branch delivery.
