@@ -34,6 +34,9 @@ class _FakeMessage:
 
 
 class _AskClient:
+    def is_connected(self) -> bool:
+        return True
+
     def __init__(self) -> None:
         self.sent_messages: list[str] = []
         self.reacted_to: list[int] = []
@@ -114,7 +117,7 @@ def test_ask_marks_pending_messages_that_predate_the_current_ask(
         reader.feed_eof()
         writer = _CapturingWriter()
         client = _AskClient()
-        await daemon.handle_client(reader, writer, client, _config(tmp_path))
+        await daemon.handle_client(reader, writer, client, _config(tmp_path), asyncio.Lock())
         payload = json.loads(bytes(writer.data))
         assert isinstance(payload, dict)
         return payload, client
@@ -164,7 +167,7 @@ def test_collect_only_ask_still_returns_pending_backlog_instead_of_empty_respons
         reader.feed_eof()
         writer = _CapturingWriter()
         client = _AskClient()
-        await daemon.handle_client(reader, writer, client, _config(tmp_path))
+        await daemon.handle_client(reader, writer, client, _config(tmp_path), asyncio.Lock())
         payload = json.loads(bytes(writer.data))
         assert isinstance(payload, dict)
         return payload, client

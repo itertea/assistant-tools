@@ -18,8 +18,33 @@ class UploadFailure(RuntimeError):
 
 
 class FailingClient:
+    def is_connected(self) -> bool:
+        return True
+
     async def send_file(self, *_args: object, **_kwargs: object) -> None:
         raise UploadFailure
+
+
+class ReconnectingClient(FailingClient):
+    def __init__(self, *, succeeds: bool) -> None:
+        self.succeeds = succeeds
+        self.connect_calls = 0
+        self.connected = False
+        self.history_calls = 0
+
+    def is_connected(self) -> bool:
+        return self.connected
+
+    async def connect(self) -> None:
+        self.connect_calls += 1
+        await asyncio.sleep(0)
+        self.connected = self.succeeds
+
+    async def iter_messages(self, *_args: Any, **_kwargs: Any):
+        assert self.connected
+        self.history_calls += 1
+        for item in ():
+            yield item
 
 
 class CapturingWriter:
@@ -39,11 +64,6 @@ class CapturingWriter:
         return
 
 
-class DisconnectedClient:
-    def is_connected(self) -> bool:
-        return False
-
-
 def config(tmp_path: Path) -> ResolvedTgConfig:
     return ResolvedTgConfig(
         profile="default",
@@ -60,6 +80,15 @@ def config(tmp_path: Path) -> ResolvedTgConfig:
     )
 
 
+async def exchange(tmp_path: Path, client: Any, lock: asyncio.Lock, request: dict[str, object]):
+    reader = asyncio.StreamReader()
+    reader.feed_data(json.dumps(request).encode() + b"\n")
+    reader.feed_eof()
+    writer = CapturingWriter()
+    await daemon.handle_client(reader, writer, client, config(tmp_path), lock)
+    return json.loads(bytes(writer.data))
+
+
 def run_daemon_request(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -70,19 +99,7 @@ def run_daemon_request(
 
     monkeypatch.setattr(daemon, "_resolve_peer_entity", fake_resolve_peer_entity)
 
-    async def execute_request() -> CapturingWriter:
-        reader = asyncio.StreamReader()
-        reader.feed_data(json.dumps(request).encode() + b"\n")
-        reader.feed_eof()
-        writer: Any = CapturingWriter()
-        client: Any = FailingClient()
-        await daemon.handle_client(reader, writer, client, config(tmp_path))
-        return writer
-
-    writer = asyncio.run(execute_request())
-    response: object = json.loads(bytes(writer.data))
-    assert isinstance(response, dict)
-    return response
+    return asyncio.run(exchange(tmp_path, FailingClient(), asyncio.Lock(), request))
 
 
 def test_daemon_single_upload_failure_removes_prepared_media(
@@ -137,21 +154,35 @@ def test_daemon_album_upload_failure_removes_every_prepared_media(
     assert all(not prepared.exists() for prepared in prepared_paths)
 
 
-def test_ping_does_not_advertise_a_disconnected_daemon(
+def test_telegram_operation_reconnects_before_dispatch(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    async def execute_request() -> CapturingWriter:
-        reader = asyncio.StreamReader()
-        reader.feed_data(b'{"cmd":"ping"}\n')
-        reader.feed_eof()
-        writer = CapturingWriter()
-        await daemon.handle_client(reader, writer, DisconnectedClient(), config(tmp_path))
-        return writer
+    async def resolve(_client: Any, _peer: str) -> Any:
+        return SimpleNamespace(id=1, username="me")
 
-    writer = asyncio.run(execute_request())
-    response = json.loads(bytes(writer.data))
-    assert response == {
-        "ok": False,
-        "error": "daemon disconnected",
-        "version": daemon._DAEMON_VERSION,
-    }
+    monkeypatch.setattr(daemon, "_resolve_peer_entity", resolve)
+    client = ReconnectingClient(succeeds=True)
+
+    async def execute_requests():
+        lock = asyncio.Lock()
+        request = {"cmd": "history", "peer": "me", "limit": 1}
+        return await asyncio.gather(
+            exchange(tmp_path, client, lock, request),
+            exchange(tmp_path, client, lock, request),
+        )
+
+    assert all(row == {"ok": True, "data": {"items": []}} for row in asyncio.run(execute_requests()))
+    assert client.connect_calls == 1
+    assert client.history_calls == 2
+
+
+def test_failed_reconnect_returns_readiness_error_without_dispatch(
+    tmp_path: Path,
+) -> None:
+    client = ReconnectingClient(succeeds=False)
+    response = asyncio.run(exchange(
+        tmp_path, client, asyncio.Lock(), {"cmd": "history", "peer": "me", "limit": 1},
+    ))
+    assert response == {"ok": False, "error": "Telegram daemon could not reconnect"}
+    assert client.connect_calls == 1
+    assert client.history_calls == 0
