@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from contextlib import asynccontextmanager
 from typing import AsyncIterator
 from urllib.parse import unquote
@@ -54,11 +55,11 @@ def make_client(config: ResolvedTgConfig, *, receive_updates: bool = False) -> T
 
 @asynccontextmanager
 async def telegram_client(
-    config: ResolvedTgConfig, *, receive_updates: bool = False
+    config: ResolvedTgConfig, *, receive_updates: bool = False, connect_timeout: float | None = None
 ) -> AsyncIterator[TelegramClient]:
     client: TelegramClient = make_client(config, receive_updates=receive_updates)
-    await client.connect()
     try:
+        await asyncio.wait_for(client.connect(), connect_timeout)
         yield client
     finally:
         disconnect_result = client.disconnect()

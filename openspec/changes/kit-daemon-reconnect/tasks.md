@@ -3,3 +3,14 @@
 - [x] Verify pre-dispatch recovery and failure using neutral tests (31 passing).
 - [ ] Publish only with the authorization required by this repository, then
   promote through the host's composition workflow and verify the actual wheel.
+
+## Follow-up: unattended daemon recovery
+
+- [x] Identify the exact live failure in the daemon logs and inspect the
+  original installed wheel and runtime paths.
+- [x] Isolate volatile state, enforce one daemon, and bound startup/reconnect.
+- [x] Preserve confirmed text-send results and never replay after ambiguous failure.
+- [x] Exercise unattended reconnect, disk-full startup and ownership writes, and
+  a listening but unresponsive socket without mutating a live session.
+- [ ] Build and test an installed candidate that preserves the host composition;
+  verify the ordinary CLI and report any remaining publication gate.

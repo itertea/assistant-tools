@@ -2,8 +2,15 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import suppress
+from dataclasses import replace
+import errno
 import json
 import os
+import shutil
+import sqlite3
+import stat
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -22,9 +29,26 @@ from assistant_tools.tg.config import ResolvedTgConfig
 from assistant_tools.tg.normalize import normalize_chat
 
 
-SOCKET_PATH = Path(tempfile.gettempdir()) / "kit-tg-daemon.sock"
-IDLE_TIMEOUT = 600  # 10 minutes without requests → shutdown
-_last_activity: float = 0.0
+LEGACY_SOCKET = Path(os.environ.get("TMPDIR") or "/tmp") / "kit-tg-daemon.sock"
+
+
+def _runtime_dir() -> Path | None:
+    if not hasattr(os, "getuid"):
+        return None
+    path = Path(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}")
+    try:
+        info = path.lstat()
+    except OSError:
+        return None
+    if path.is_absolute() and stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid() and not info.st_mode & 0o077:
+        return path
+    return None
+
+
+RUNTIME_DIR = _runtime_dir()
+SOCKET_PATH = RUNTIME_DIR / "kit-tg-daemon.sock" if RUNTIME_DIR else LEGACY_SOCKET
+WATCHDOG_INTERVAL = 30  # retain the existing watchdog cadence
+STARTUP_TIMEOUT = 3
 
 # Version = hash of this file, changes on every update
 import hashlib as _hashlib
@@ -46,7 +70,7 @@ async def restore_connection(client: TelegramClient, lock: asyncio.Lock) -> None
     async with lock:
         if not client.is_connected():
             try:
-                await client.connect()
+                await asyncio.wait_for(client.connect(), WATCHDOG_INTERVAL)
             except Exception:
                 raise RuntimeError("Telegram daemon could not reconnect") from None
             if not client.is_connected():
@@ -59,12 +83,13 @@ async def handle_client(
     client: TelegramClient,
     config: ResolvedTgConfig,
     reconnect_lock: asyncio.Lock,
+    shutdown: asyncio.Event | None = None,
 ) -> None:
-    global _last_activity
-    import time
-    _last_activity = time.time()
+    cmd = None
     try:
         data = await reader.readline()
+        if not data:
+            return
         request = json.loads(data.decode())
         cmd = request.get("cmd")
         if cmd not in {"ping", "shutdown"}:
@@ -74,16 +99,15 @@ async def handle_client(
         result: dict[str, Any] = {"ok": False, "error": "unknown command"}
 
         if cmd == "ping":
-            result = {"ok": True, "data": "pong", "version": _DAEMON_VERSION}
+            result = {"ok": True, "data": "pong", "version": _DAEMON_VERSION,
+                      "connected": client.is_connected(), "profile": config.profile,
+                      "session_file": str(config.session_file.resolve())}
 
         elif cmd == "whoami":
             me = await client.get_me()
             result = {"ok": True, "data": {"id": me.id, "username": me.username, "first_name": me.first_name}}
 
         elif cmd == "shutdown":
-            # Graceful shutdown
-            import signal
-            os.kill(os.getpid(), signal.SIGTERM)
             result = {"ok": True, "data": "shutting down"}
 
         elif cmd == "history":
@@ -109,9 +133,14 @@ async def handle_client(
             from assistant_tools.tg.sent_db import record_sent
             peer_id = await _get_peer_id(client, entity)
             msg_id = int(getattr(message, "id", 0) or 0)
-            if peer_id and msg_id:
-                record_sent(config, peer_id, msg_id)
             result = {"ok": True, "data": {"message": normalize_message(message, chat_entity=entity)}}
+            if peer_id and msg_id:
+                try:
+                    record_sent(config, peer_id, msg_id)
+                except (OSError, sqlite3.Error) as error:
+                    if not _storage_full(error):
+                        raise
+                    result["data"]["tracking_warning"] = "Message sent; ownership was not saved because storage is full."
 
         elif cmd == "find_dialog":
             from telethon.tl.functions.contacts import SearchRequest
@@ -570,7 +599,10 @@ async def handle_client(
             pass
     finally:
         writer.close()
-        await writer.wait_closed()
+        with suppress(ConnectionError):
+            await writer.wait_closed()
+        if cmd == "shutdown" and shutdown is not None:
+            shutdown.set()
 
 
 def _ask_result_meta(
@@ -600,137 +632,218 @@ def _ask_result_meta(
     return meta
 
 
-async def run_daemon(config: ResolvedTgConfig) -> None:
-    import shutil
-
-    # Remove stale socket
-    if SOCKET_PATH.exists():
-        SOCKET_PATH.unlink()
-
-    # Copy session file so daemon doesn't lock the main one
-    daemon_session = config.session_file.parent / f"{config.profile}_daemon.session"
-    shutil.copy2(str(config.session_file), str(daemon_session))
-
-    # Create a modified config with daemon session
-    from dataclasses import replace
-    daemon_config = replace(config, session_file=daemon_session)
-
-    async with telegram_client(daemon_config) as client:
-        me = await client.get_me()
-        print(f"kit tg daemon started (user: {me.first_name}, id: {me.id})", file=sys.stderr)
-        print(f"socket: {SOCKET_PATH}", file=sys.stderr)
-
-        reconnect_lock = asyncio.Lock()
-        server = await asyncio.start_unix_server(
-            lambda r, w: handle_client(r, w, client, config, reconnect_lock),
-            path=str(SOCKET_PATH),
-        )
-        os.chmod(str(SOCKET_PATH), 0o600)
-
-        async def _idle_watchdog() -> None:
-            global _last_activity
-            import time
-            _last_activity = time.time()
-            while True:
-                await asyncio.sleep(30)
-                if time.time() - _last_activity > IDLE_TIMEOUT:
-                    server.close()
-                    return
-
-        async with server:
-            watchdog = asyncio.create_task(_idle_watchdog())
-            try:
-                await server.serve_forever()
-            except asyncio.CancelledError:
-                pass
-            finally:
-                watchdog.cancel()
-                SOCKET_PATH.unlink(missing_ok=True)
-
-
-async def daemon_request(request: dict[str, Any]) -> dict[str, Any]:
-    """Send a request to the running daemon and return the response."""
-    if not SOCKET_PATH.exists():
-        return {"ok": False, "error": "daemon not running (no socket)"}
-    try:
-        reader, writer = await asyncio.open_unix_connection(str(SOCKET_PATH))
-        payload = json.dumps(request, ensure_ascii=False).encode() + b"\n"
-        writer.write(payload)
-        await writer.drain()
-        # Read until daemon sends response (may take long for ask)
-        data = await reader.read(1 << 20)
-        writer.close()
-        await writer.wait_closed()
-        if not data:
-            return {"ok": False, "error": "daemon closed connection without response"}
-        return json.loads(data.decode())
-    except (ConnectionRefusedError, ConnectionResetError, OSError):
-        SOCKET_PATH.unlink(missing_ok=True)
-        return {"ok": False, "error": "daemon not running (no socket)"}
-
-
-async def ensure_daemon(config: ResolvedTgConfig) -> None:
-    """Ensure daemon is running. Start it as a background subprocess if not."""
-    import subprocess
-    import time
-
-    # Check if socket exists and daemon responds
-    if SOCKET_PATH.exists():
-        try:
-            reader, writer = await asyncio.open_unix_connection(str(SOCKET_PATH))
-            writer.write(json.dumps({"cmd": "ping"}).encode() + b"\n")
-            await writer.drain()
-            writer.write_eof()
-            data = await reader.read(4096)
-            writer.close()
-            await writer.wait_closed()
-            resp = json.loads(data.decode())
-            if resp.get("ok"):
-                # Check version — restart if outdated
-                if resp.get("version") == _DAEMON_VERSION:
-                    return  # Daemon is alive and up-to-date
-                # Kill outdated daemon
-                try:
-                    r2, w2 = await asyncio.open_unix_connection(str(SOCKET_PATH))
-                    w2.write(json.dumps({"cmd": "shutdown"}).encode() + b"\n")
-                    await w2.drain()
-                    w2.close()
-                    await w2.wait_closed()
-                except Exception:
-                    pass
-                await asyncio.sleep(2)
-                SOCKET_PATH.unlink(missing_ok=True)
-        except (ConnectionRefusedError, ConnectionResetError, OSError):
-            SOCKET_PATH.unlink(missing_ok=True)
-
-    # Start daemon as background process
-    env = os.environ.copy()
-    subprocess.Popen(
-        [sys.executable, "-m", "assistant_tools.tg.daemon_runner"],
-        env=env,
-        stdout=subprocess.DEVNULL,
-        stderr=open("/tmp/kit-daemon.log","a"),
-        start_new_session=True,
+def _storage_full(error: BaseException) -> bool:
+    return (
+        isinstance(error, OSError) and error.errno in {errno.ENOSPC, errno.EDQUOT}
+        or isinstance(error, sqlite3.Error) and getattr(error, "sqlite_errorcode", None) == sqlite3.SQLITE_FULL
     )
 
-    # Wait for socket to appear
-    for _ in range(30):  # 3 seconds max
-        await asyncio.sleep(0.1)
-        if SOCKET_PATH.exists():
-            # Verify it responds
-            try:
-                reader, writer = await asyncio.open_unix_connection(str(SOCKET_PATH))
-                writer.write(json.dumps({"cmd": "ping"}).encode() + b"\n")
-                await writer.drain()
-                writer.write_eof()
-                data = await reader.read(4096)
-                writer.close()
-                await writer.wait_closed()
-                if json.loads(data.decode()).get("ok"):
-                    return
-            except (ConnectionRefusedError, ConnectionResetError, OSError):
-                continue
 
-    # Daemon failed to start
-    print("warning: kit tg daemon failed to start within 3s. Falling back to direct connection.", file=sys.stderr)
-    print(f"  hint: try running 'TELEGRAM_API_ID=... kit tg daemon-start' manually to see errors", file=sys.stderr)
+def _owned_socket(path: Path) -> bool:
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return False
+    if not stat.S_ISSOCK(info.st_mode) or info.st_uid != os.getuid():
+        raise PermissionError("Refusing unexpected Telegram daemon socket path")
+    return True
+
+
+async def _health_loop(
+    client: TelegramClient, lock: asyncio.Lock, shutdown: asyncio.Event,
+) -> None:
+    while not shutdown.is_set():
+        await asyncio.sleep(WATCHDOG_INTERVAL)
+        with suppress(RuntimeError):
+            await restore_connection(client, lock)
+
+
+async def _serve(config: ResolvedTgConfig) -> None:
+    # Open the persisted login read-only. Telethon writes only to a private
+    # disposable clone, on tmpfs when XDG_RUNTIME_DIR is available.
+    with tempfile.TemporaryDirectory(prefix="kit-tg-session-", dir=RUNTIME_DIR) as directory:
+        session = Path(directory) / "daemon.session"
+        if not config.session_string:
+            shutil.copyfile(config.session_file, session)
+            session.chmod(0o600)
+        async with telegram_client(replace(config, session_file=session), connect_timeout=WATCHDOG_INTERVAL) as client:
+            if await asyncio.wait_for(client.get_me(), WATCHDOG_INTERVAL) is None:
+                raise RuntimeError("Telegram daemon login required")
+            reconnect_lock = asyncio.Lock()
+            shutdown = asyncio.Event()
+            handlers: set[asyncio.Task[None]] = set()
+
+            def accept(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+                task = asyncio.create_task(handle_client(reader, writer, client, config, reconnect_lock, shutdown))
+                handlers.add(task)
+                task.add_done_callback(handlers.discard)
+
+            server = await asyncio.start_unix_server(accept, path=str(SOCKET_PATH))
+            watchdog = asyncio.create_task(_health_loop(client, reconnect_lock, shutdown))
+            try:
+                SOCKET_PATH.chmod(0o600)
+                await shutdown.wait()
+            finally:
+                server.close()
+                watchdog.cancel()
+                pending = (watchdog, *handlers)
+                for task in handlers:
+                    task.cancel()
+                await asyncio.gather(*pending, return_exceptions=True)
+                await server.wait_closed()
+                SOCKET_PATH.unlink(missing_ok=True)
+
+
+async def run_daemon(config: ResolvedTgConfig, *, recover: bool = False) -> None:
+    import fcntl
+
+    # Only the instance holding this lock can create/remove the socket or open
+    # the volatile session. Never replace a listening or foreign socket.
+    lock_path = SOCKET_PATH.with_suffix(".lock")
+    flags = os.O_CREAT | os.O_NOFOLLOW | os.O_RDWR
+    with os.fdopen(os.open(lock_path, flags, 0o600), "r+b") as lock_file:
+        info = os.fstat(lock_file.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+            raise PermissionError("Refusing unexpected Telegram daemon lock path")
+        try:
+            fcntl.flock(lock_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return
+
+        while True:
+            try:
+                if SOCKET_PATH != LEGACY_SOCKET and await _listening(LEGACY_SOCKET):
+                    raise PermissionError("Stop the old Telegram daemon before relocating its socket")
+                if await _listening(SOCKET_PATH):
+                    return
+                if _owned_socket(SOCKET_PATH):
+                    SOCKET_PATH.unlink()
+                await _serve(config)
+                return  # explicit stop is not a failure
+            except (OSError, sqlite3.Error) as error:
+                if not recover or not (
+                    _storage_full(error) or isinstance(error, (ConnectionError, TimeoutError))
+                ):
+                    raise
+                with suppress(OSError):
+                    print(f"Telegram daemon temporarily unavailable ({type(error).__name__}); retrying", file=sys.stderr)
+                await asyncio.sleep(WATCHDOG_INTERVAL)
+
+
+async def _connect(path: Path) -> tuple[asyncio.StreamReader, asyncio.StreamWriter] | None:
+    if not _owned_socket(path):
+        return None
+    try:
+        return await asyncio.wait_for(asyncio.open_unix_connection(str(path)), STARTUP_TIMEOUT)
+    except (FileNotFoundError, ConnectionRefusedError):
+        return None
+
+
+async def _listening(path: Path) -> bool:
+    streams = await _connect(path)
+    if streams is None:
+        return False
+    streams[1].close()
+    with suppress(ConnectionError):
+        await streams[1].wait_closed()
+    return True
+
+
+async def daemon_request(
+    request: dict[str, Any], *, path: Path | None = None, timeout: float | None = None,
+) -> dict[str, Any]:
+    """Do not reconnect or retry after a request may have been dispatched."""
+    destination = path or SOCKET_PATH
+    try:
+        streams = await _connect(destination)
+    except (OSError, TimeoutError):
+        return {"ok": False, "error": "cannot connect to Telegram daemon", "ipc": "unresponsive"}
+    if streams is None:
+        return {"ok": False, "error": "daemon not running (no socket)", "ipc": "absent"}
+    reader, writer = streams
+
+    async def exchange() -> dict[str, Any]:
+        writer.write(json.dumps(request, ensure_ascii=False).encode() + b"\n")
+        await writer.drain()
+        # The server closes the connection after its one reply.
+        data = bytearray()
+        while chunk := await reader.read(65536):
+            data.extend(chunk)
+            if len(data) > 1 << 20:
+                raise ValueError("oversized daemon response")
+        result = json.loads(data)
+        if not isinstance(result, dict):
+            raise ValueError("invalid daemon response")
+        return result
+
+    try:
+        return await asyncio.wait_for(exchange(), timeout)
+    except (OSError, ValueError, TimeoutError):
+        return {"ok": False, "error": "Telegram daemon response unavailable; operation outcome unknown",
+                "ipc": "unresponsive"}
+    finally:
+        writer.close()
+        with suppress(ConnectionError):
+            await writer.wait_closed()
+
+
+async def daemon_status() -> dict[str, Any]:
+    return await daemon_request({"cmd": "ping"}, timeout=STARTUP_TIMEOUT)
+
+
+async def stop_daemon() -> dict[str, Any]:
+    result = await daemon_request({"cmd": "shutdown"}, timeout=STARTUP_TIMEOUT)
+    if not result.get("ok"):
+        return result
+    end = asyncio.get_running_loop().time() + STARTUP_TIMEOUT
+    while await _listening(SOCKET_PATH):
+        if asyncio.get_running_loop().time() >= end:
+            return {"ok": False, "error": "Telegram daemon has not stopped yet"}
+        await asyncio.sleep(0.1)
+    return result
+
+
+async def ensure_daemon(config: ResolvedTgConfig, config_path: Path | None = None) -> None:
+    """Launch the same configured profile, never bypass its daemon."""
+    def verify_profile(reply: dict[str, Any]) -> None:
+        if reply.get("profile") != config.profile or reply.get("session_file") != str(config.session_file.resolve()):
+            raise RuntimeError("A different Telegram daemon profile is active")
+
+    reply = await daemon_status()
+    if reply.get("ok"):
+        verify_profile(reply)
+        if reply.get("version") == _DAEMON_VERSION:
+            return
+        if not (await stop_daemon()).get("ok"):
+            raise RuntimeError("Outdated Telegram daemon has not stopped")
+    elif reply.get("ipc") != "absent":
+        raise RuntimeError("Telegram daemon is unresponsive; no second client started")
+
+    args = [sys.executable, "-m", "assistant_tools.tg.daemon_runner", "--profile", config.profile]
+    if config_path is not None:
+        args.extend(("--config", str(config_path.expanduser().resolve())))
+    if SOCKET_PATH != LEGACY_SOCKET and await _listening(LEGACY_SOCKET):
+        raise RuntimeError("Stop the old Telegram daemon before relocating its socket")
+    # A blocked diagnostic write must not keep the daemon from starting.
+    try:
+        log = os.fdopen(os.open(SOCKET_PATH.with_suffix(".log"),
+                               os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o600), "a")
+    except OSError:
+        log = None
+    try:
+        process = subprocess.Popen(args, stdout=subprocess.DEVNULL,
+                                   stderr=log if log is not None else subprocess.DEVNULL,
+                                   start_new_session=True)
+    finally:
+        if log is not None:
+            log.close()
+    end = asyncio.get_running_loop().time() + STARTUP_TIMEOUT
+    while asyncio.get_running_loop().time() < end:
+        reply = await daemon_status()
+        if reply.get("ok"):
+            verify_profile(reply)
+            if reply.get("version") == _DAEMON_VERSION:
+                return
+        await asyncio.sleep(0.1)
+    process.poll()
+    raise RuntimeError("Telegram daemon did not become ready; no operation was sent")

@@ -30,6 +30,10 @@ kit = "assistant_tools.cli:main"
 
 [tool.uv]
 package = true
+
+[tool.setuptools.packages.find]
+include = ["assistant_tools*"]
+
 [tool.uv.sources]
 kittentts = { git = "https://github.com/KittenML/KittenTTS", rev = "395171a68d5c73a50027436988fb856c30c748b8" }
 

@@ -934,11 +934,12 @@ def _daemon_middleware(args: Any, tg_config: Any) -> CommandResult | None:
     if daemon_cmd is None:
         return None
 
-    _asyncio.run(ensure_daemon(tg_config))
-    resp = _asyncio.run(daemon_request(daemon_cmd))
-
-    if not resp.get("ok") and resp.get("error") == "daemon not running (no socket)":
-        return None  # Fall through to direct connection
+    try:
+        _asyncio.run(ensure_daemon(tg_config, args.config))
+    except (RuntimeError, OSError, TimeoutError) as error:
+        resp = {"ok": False, "error": str(error)}
+    else:
+        resp = _asyncio.run(daemon_request(daemon_cmd))
 
     return CommandResult(
         ok=resp.get("ok", False),
@@ -1425,7 +1426,7 @@ def dispatch(
             )
         if args.tg_command == "watch":
             return tg_commands.run(
-                tg_commands.watch(tg_config, args.peer, args.full, args.include_outgoing)
+                tg_commands.watch(tg_config, args.peer, args.full, args.include_outgoing, config_path=args.config)
             )
         if args.tg_command == "copy":
             return tg_commands.run(
@@ -1440,19 +1441,14 @@ def dispatch(
             return CommandResult(ok=True, command="tg.daemon-start", provider="telethon", data={}, error=None, meta={})
         if args.tg_command == "daemon-stop":
             import asyncio as _asyncio
-            from assistant_tools.tg.daemon import SOCKET_PATH, daemon_request
-            if SOCKET_PATH.exists():
-                try:
-                    _asyncio.run(daemon_request({"cmd": "shutdown"}))
-                except Exception:
-                    pass
-                import time; time.sleep(0.5)
-                SOCKET_PATH.unlink(missing_ok=True)
-            return CommandResult(ok=True, command="tg.daemon-stop", provider="telethon", data={"stopped": True}, error=None, meta={})
+            from assistant_tools.tg.daemon import stop_daemon
+            result = _asyncio.run(stop_daemon())
+            return CommandResult(ok=result["ok"], command="tg.daemon-stop", provider="telethon", data={"stopped": result["ok"]}, error=result.get("error"), meta={})
         if args.tg_command == "daemon-status":
-            from assistant_tools.tg.daemon import SOCKET_PATH
-            running = SOCKET_PATH.exists()
-            return CommandResult(ok=True, command="tg.daemon-status", provider="telethon", data={"running": running, "socket": str(SOCKET_PATH)}, error=None, meta={})
+            import asyncio as _asyncio
+            from assistant_tools.tg.daemon import SOCKET_PATH, daemon_status
+            result = _asyncio.run(daemon_status())
+            return CommandResult(ok=True, command="tg.daemon-status", provider="telethon", data={"running": result["ok"], "connected": result.get("connected", False), "socket": str(SOCKET_PATH), "error": result.get("error")}, error=None, meta={})
         if args.tg_command == "stt":
             return _run_tg_stt(args, config, tg_config)
     raise AssistantToolsError(

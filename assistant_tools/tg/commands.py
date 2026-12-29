@@ -877,7 +877,8 @@ async def wait_next_message(
 
 
 async def watch(
-    config: ResolvedTgConfig, peers: list[str], full: bool, include_outgoing: bool
+    config: ResolvedTgConfig, peers: list[str], full: bool, include_outgoing: bool,
+    *, config_path: Path | None = None,
 ) -> CommandResult:
     """Stream new messages from multiple peers via daemon. Prints one JSON line per message, never returns."""
     import json as _json
@@ -885,7 +886,7 @@ async def watch(
 
     from assistant_tools.tg.daemon import daemon_request, ensure_daemon
 
-    await ensure_daemon(config)
+    await ensure_daemon(config, config_path)
 
     # Get own user id to filter outgoing
     me_resp = await daemon_request({"cmd": "whoami"})
