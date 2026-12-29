@@ -16,3 +16,6 @@
   verify the ordinary CLI with the installed wheel and real Telegram readback.
 - [ ] Deliver the source through its repository's review path and use the
   composed build as the basis for the next managed upgrade.
+- [x] Remove stale self-references and session-log material from the project
+  `AGENTS.md` while retaining its current daemon, CLI, and implementation
+  contracts.

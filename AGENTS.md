@@ -32,36 +32,19 @@ Session isolation uses `KIT_SESSION_ID` when supplied, then the tty name, and
 finally `default` for non-interactive callers. It does not derive identity from
 the current working directory.
 
-## Kit-dev Session Lessons (2026-05-30)
+## Kit operation rules
 
-Errors from this session that must not repeat:
-- Never use `kit tg wait-next` for user interaction — always `ask`
-- Never use python wrappers around kit output — read JSON directly
-- Never report completion without verifying (test everything)
-- When daemon code changes, daemon must auto-restart (version check)
-- React code must be AFTER the break statement, not inside unreachable code
-- `InputPeerSelf` doesn't work for reactions — use `get_input_entity(me)`
-- Don't modify production services without testing on test first
-- Don't ask user questions you can answer yourself (check programmatically)
-- Don't use hardcoded exclusion lists — use single source of truth functions
-- STT config belongs in kit config, not in AGENTS.md rules
+- Use `kit tg ask` for user interaction; `wait-next` is not the interaction
+  interface.
+- Keep STT configuration in kit configuration.
+- Verify behavior before reporting completion.
 
-## Kit-dev Session Lessons (2026-05-31)
+## Implementation gotchas
 
-Errors from this session that must not repeat:
-- An explicit implementation/fix request authorizes one task-scoped Draft PR;
-  never merge, release, or create a second PR without separate authorization.
-- Never use python/jq pipes on kit output — read JSON directly
-- Never test daemon code via `uv run` while installed daemon is running (different binary!)
-- Always stop the daemon through `kit tg daemon-stop`, install the tested
-  candidate, and verify the ordinary installed command before handoff
-- Session ID must not depend on cwd — use "default" when no tty
-- Don't claim "timing issue" or "API lag" without proof — investigate the real bug
-- Don't trust subagent claims without verifying (e.g. "copy = forward duplicate")
-- Don't invent problems that don't exist (e.g. "grace period needed", "duplicate bug")
-- When user asks a direct question — answer it directly, don't deflect
-- Squash means per-feature commits, not one giant commit
-- NEVER use `git merge --squash` to collapse existing per-feature commits into one. Add new commits ON TOP of existing ones. If existing commits need updating — amend or rebase, don't destroy them.
+- Put reaction handling after the relevant `break`, never inside unreachable
+  code.
+- `InputPeerSelf` does not work for reactions; resolve `me` with
+  `get_input_entity(me)`.
 
 ## Kit Ask Pending-Backlog Contract
 
