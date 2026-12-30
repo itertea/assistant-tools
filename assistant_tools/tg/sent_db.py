@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import sqlite3
+from contextlib import closing
 from pathlib import Path
 from typing import Any
 
@@ -15,23 +16,25 @@ def _db_path(config: ResolvedTgConfig) -> Path:
 def _get_conn(config: ResolvedTgConfig) -> sqlite3.Connection:
     path = _db_path(config)
     conn = sqlite3.connect(str(path))
-    conn.execute(
-        "CREATE TABLE IF NOT EXISTS sent ("
-        "  peer_id INTEGER, message_id INTEGER, ts REAL DEFAULT (unixepoch()),"
-        "  PRIMARY KEY (peer_id, message_id)"
-        ")"
-    )
+    try:
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS sent ("
+            "  peer_id INTEGER, message_id INTEGER, ts REAL DEFAULT (unixepoch()),"
+            "  PRIMARY KEY (peer_id, message_id)"
+            ")"
+        )
+    except sqlite3.Error:
+        conn.close()
+        raise
     return conn
 
 
 def record_sent(config: ResolvedTgConfig, peer_id: int, message_id: int) -> None:
-    conn = _get_conn(config)
-    conn.execute(
-        "INSERT OR IGNORE INTO sent (peer_id, message_id) VALUES (?, ?)",
-        (peer_id, message_id),
-    )
-    conn.commit()
-    conn.close()
+    with closing(_get_conn(config)) as conn, conn:
+        conn.execute(
+            "INSERT OR IGNORE INTO sent (peer_id, message_id) VALUES (?, ?)",
+            (peer_id, message_id),
+        )
 
 
 def is_own_message(config: ResolvedTgConfig, peer_id: int, message_id: int) -> bool:
